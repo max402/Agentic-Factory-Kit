@@ -5,18 +5,31 @@ branch is merged into the ticket's branch, and a merge that has already happened
 """
 
 import os
-import shutil
+import re
 import subprocess
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
+from threading import RLock
 
 NAME, MAIL = "afk", "afk@localhost"
+REMOTE = ("fetch", "push")
 MOST_LINES = 4000  # of a diff that an agent gets to read at once
 
 
 class GitError(RuntimeError):
     pass
+
+
+class RemoteAwayError(GitError, ConnectionError):
+    """The remote cannot be reached. Later it may."""
+
+
+_AWAY = re.compile(
+    r"could not resolve|unable to access|connection|timed out|could not read from remote|hung up",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -31,6 +44,10 @@ class Workspace:
     main: Path  # the owner's checkout; only its git data is used
     folder: Path  # one checkout for each ticket below it
     base: str = "main"
+    # Settings for git that carry a sign-in, new for each call because it runs out.
+    login: Callable[[], Mapping[str, str]] = dict
+    # All checkouts share one git folder, and git does not wait for itself.
+    alone: RLock = field(default_factory=RLock, compare=False)
 
     def path(self, ticket: int) -> Path:
         return self.folder / str(ticket)
@@ -47,6 +64,10 @@ class Workspace:
 
     def prepare(self, ticket: int) -> Path:
         """The ticket's checkout, new from the base branch or as it was left."""
+        with self.alone:
+            return self._prepare(ticket)
+
+    def _prepare(self, ticket: int) -> Path:
         path = self.path(ticket)
         self.fetch()
         if (path / ".git").exists():
@@ -65,7 +86,10 @@ class Workspace:
         return bool(remote) and (self.main / remote).is_dir()
 
     def fetch(self) -> None:
-        self._git(self.main, "fetch", "-q", "origin", self.base)
+        # With the target, because a checkout that was cloned otherwise may not map it.
+        refs = f"+refs/heads/{self.base}:{self.remote_base}"
+        with self.alone:
+            self._git(self.main, "fetch", "-q", "origin", refs)
 
     def remove(self, ticket: int) -> bool:
         """False: it holds work that is nowhere else, so it stays."""
@@ -74,13 +98,21 @@ class Workspace:
             return True
         if self.dirty(ticket) or not self.merged(ticket):
             return False
-        self._git(self.main, "worktree", "remove", "--force", str(path))  # ignored files go too
-        self._git(self.main, "branch", "-D", self.branch(ticket))
+        with self.alone:
+            self._git(self.main, "worktree", "remove", "--force", str(path))  # ignored files too
+            self._git(self.main, "branch", "-D", self.branch(ticket))
         return True
 
-    def free_space(self) -> int:
-        self.folder.mkdir(parents=True, exist_ok=True)
-        return shutil.disk_usage(self.folder).free
+    @contextmanager
+    def unchanged(self, ticket: int) -> Iterator[None]:
+        """Takes back what a program leaves in the checkout, if everything was committed before."""
+        clean = not self.dirty(ticket)
+        try:
+            yield
+        finally:
+            if clean and self.dirty(ticket):
+                self._git(self.path(ticket), "reset", "-q", "--hard")
+                self._git(self.path(ticket), "clean", "-fdq")
 
     # ---------------------------------------------------------------------- what is there
 
@@ -169,6 +201,10 @@ class Workspace:
         The new commit has the tree that was checked. If the push gets through and afk dies, the
         next try finds the branch merged.
         """
+        with self.alone:
+            return self._merge(ticket, message)
+
+    def _merge(self, ticket: int, message: str) -> str:
         path = self.path(ticket)
         self.fetch()
         if self.merged(ticket):
@@ -190,7 +226,9 @@ class Workspace:
     def _git(self, folder: Path, *command: str) -> str:
         done = self._run(folder, command)
         if done.returncode:
-            raise GitError(f"git {command[0]}: {done.stderr.strip()[:500]}")
+            why = f"git {command[0]}: {done.stderr.strip()[:500]}"
+            away = command[0] in REMOTE and _AWAY.search(done.stderr)
+            raise RemoteAwayError(why) if away else GitError(why)
         return done.stdout.strip("\n")
 
     def _ask(self, folder: Path, *command: str) -> str:
@@ -198,8 +236,7 @@ class Workspace:
         done = self._run(folder, command)
         return "" if done.returncode else done.stdout.strip()
 
-    @staticmethod
-    def _run(folder: Path, command: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    def _run(self, folder: Path, command: Sequence[str]) -> subprocess.CompletedProcess[str]:
         safe = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
         plain = ("-c", "commit.gpgSign=false", "-c", "core.quotePath=false")
         return subprocess.run(
@@ -209,15 +246,19 @@ class Workspace:
             text=True,
             errors="replace",
             stdin=subprocess.DEVNULL,
-            env=_env(os.environ),
+            env=_env(os.environ, self.login() if command[0] in REMOTE else {}),
             cwd=folder,
         )
 
 
-def _env(parent: Mapping[str, str]) -> dict[str, str]:
+def _env(parent: Mapping[str, str], settings: Mapping[str, str]) -> dict[str, str]:
     kept = {k: v for k, v in parent.items() if not k.startswith("GIT_")}
     who = {f"GIT_{r}_{k}": v for r in ("AUTHOR", "COMMITTER") for k, v in _WHO}
-    return kept | who | {"GIT_TERMINAL_PROMPT": "0"}
+    # Through the environment, because everybody on this machine can read a command line.
+    given = {"GIT_CONFIG_COUNT": str(len(settings))} if settings else {}
+    for n, (key, value) in enumerate(settings.items()):
+        given |= {f"GIT_CONFIG_KEY_{n}": key, f"GIT_CONFIG_VALUE_{n}": value}
+    return kept | who | given | {"GIT_TERMINAL_PROMPT": "0"}
 
 
 _WHO = (("NAME", NAME), ("EMAIL", MAIL))
