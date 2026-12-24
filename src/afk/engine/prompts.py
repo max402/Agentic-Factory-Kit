@@ -40,6 +40,15 @@ def ticket_text(ticket: Ticket, name: str) -> str:
     return "\n".join(lines)
 
 
+def earlier(commit: str) -> str:
+    """For the parts of a ticket that was split after work on it had begun."""
+    return f"""
+
+There was a try at the whole before it was split. It did not pass the review and is not merged. Take
+over what fits this part, once you have checked it: `git diff HEAD...{commit}` or
+`git show {commit}:FILE`."""
+
+
 def build(ticket: str, *, left_over: bool) -> str:
     more = "\n\nAn earlier run ended in the middle. Its changes are in the files." * left_over
     return f"""Build this ticket in the current folder. Write tests for every change of behavior,
@@ -75,7 +84,7 @@ def review(ticket: str, diff: str, checks: str, known: Iterable[str]) -> str:
         f"""
 
 Earlier reviews found the causes below. Name each one again under the same `cause` with its `state`:
-resolved, still_failing, regressed, awaiting_evidence or withdrawn.
+resolved, still_failing, regressed, awaiting_evidence or withdrawn. Keep its `blocking` as it was.
 {before}"""
         if before
         else ""
@@ -183,8 +192,11 @@ def shape(
     return f"""Turn this wish into a ticket that a developer can build without asking. Look at the
 code in the current folder first. Keep what the ticket already says, the owner's words above all.
 Where something is open, choose the simplest thing that serves the goal and list it under
-`decisions`, but only what users of the product notice, 3 at most. Settle technical details in the
-criteria without listing them. Choose nothing where the owner has spoken.
+`decisions`, but only what users of the product notice, 3 at most. `matters` is true for at most one
+of them, and usually for none: only if the owner would probably want to be asked, because the other
+choice gives a different product or is hard to change later. Wording, formats, names and rare cases
+never matter. Settle technical details in the criteria without listing them. Choose nothing where
+the owner has spoken.
 {again}{SPLIT if may_split else ""}
 - `story`: who wants what, and why.
 - `criteria`: 1 to 7, each one concrete with example values, never "every input". Each has a proof:
@@ -209,18 +221,67 @@ the code:
 {{"story": "...", "tasks": ["..."], "files": ["..."], "out_of_scope": ["..."],
  "criteria": [{{"id": "AC1", "text": "...", "proof": {{"method": "ci", "name": "test_..."}}}}],
  "size": "S", "level": 1, "lane": "standard", "left_over": [],
- "decisions": [{{"question": "...", "options": ["...", "..."], "chosen": "...", "why": "..."}}]}}"""
+ "decisions": [{{"question": "...", "options": ["...", "..."], "chosen": "...", "why": "...",
+   "matters": false}}]}}"""
 
 
-def decide(ticket: str, stuck: str, past: Iterable[str]) -> str:
+def prove(ticket: str, wrong: str, asked: Iterable[str], profiles: Mapping[str, str]) -> str:
+    qa = "".join(f'\n  - "{name}": {what}' for name, what in profiles.items())
+    qa = (
+        f"""
+- "qa" with the name of a profile: only for what no test can show, but somebody sees who uses the
+  product. The profiles:{qa}"""
+        if qa
+        else ""
+    )
+    again = f"\nYour last answer was refused: {wrong}\n" if wrong else ""
+    return f"""This ticket is good, only it does not say how some criteria are proven. Say it for
+{", ".join(asked)}. Change nothing else and write no code. Look at the code, its tests
+and its CI in the current folder first, and follow their way of naming.
+{again}
+The `method` of a proof is one of these:
+- "ci" with the `name` of one test case, never of a file. If a test shows it already, name that one,
+  else name the test that the developer will write. A whole CI job by its name is right only if the
+  job as such is the proof.
+- "diff" with an empty `name`: for texts and settings that only have to be there. Never for how
+  something behaves.
+- "runs" with an empty `name`: for what the CI runs of the pull request show.
+- "after_merge" with "run push", a CI job or a test case: only if the text says "(after merge)".{qa}
+
+If a criterion can be proven in none of these ways, do not bend one. Say why under `cannot`.
+
+{ticket}
+
+{_RULES}
+
+End your answer with this JSON object:
+{{"proofs": [{{"id": "AC1", "method": "ci", "name": "test_..."}}], "cannot": {{}}}}"""
+
+
+_SPLIT_STUCK = """- "split": the ticket was too big or mixed things that hold each other up. Two or
+  more smaller tickets take its place. They start from the base
+  branch and can look at what is there now.
+"""
+_PARTS = """
+
+For "split" the object also has the parts, 8 at most, as few as possible. Each works afterwards, and
+somebody can use or see it. `after` names the parts, counted from 1, that have to be merged before.
+`takes_over` are the numbers of the acceptance criteria, each in exactly one part:
+"parts": [{"title": "...", "story": "who wants what, and why", "after": [],
+ "takes_over": ["AC1"]}]"""
+
+
+def decide(ticket: str, stuck: str, past: Iterable[str], *, may_split: bool = False) -> str:
     happened = "\n".join(f"- {p}" for p in past)
+    split = ' | "split"' if may_split else ""
+    parts = _PARTS if may_split else ""
     return f"""Work on this ticket has come to a dead end: {stuck}. Decide how it goes on. This is
 the only decision for this ticket; if it is stuck again, it is put aside.
 
 - "send_back": the change needs another repair, which your `answer` describes.
 - "fresh_budget": the change is probably good, and the reviews start again.
 - "go_on": only the open question had to be answered, which your `answer` does.
-- "drop": the ticket is not worth more work.
+{_SPLIT_STUCK if may_split else ""}- "drop": the ticket is not worth more work.
 
 The current folder has the change as it is now.
 
@@ -234,5 +295,5 @@ The current folder has the change as it is now.
 
 End your answer with this JSON object. Write question, options and why in everyday words, because
 the owner reads them and has not seen the code. Keep each to one or two sentences:
-{{"choice": "send_back" | "fresh_budget" | "go_on" | "drop", "question": "...",
- "options": ["...", "..."], "answer": "what the next agent must know", "why": "..."}}"""
+{{"choice": "send_back" | "fresh_budget" | "go_on"{split} | "drop", "question": "...",
+ "options": ["...", "..."], "answer": "what the next agent must know", "why": "..."}}{parts}"""

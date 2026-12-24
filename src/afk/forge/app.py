@@ -7,7 +7,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
@@ -21,6 +21,9 @@ MOST = 20 * 1024 * 1024  # bytes of one answer
 
 # Method, path, body -> the answer, or its text when it is no JSON.
 type Call = Callable[[str, str, object], Any]
+type Send = Callable[[str, str, object, str], Any]  # with the sign-in
+WRITER = {"contents": "write", "pull_requests": "write", "actions": "write"}
+REVIEWER = {"pull_requests": "write"}
 
 
 class NotFoundError(GithubError):
@@ -40,8 +43,8 @@ def request(method: str, path: str, body: object, authorization: str) -> Any:  #
     ask = urllib.request.Request(  # noqa: S310  HOST is https
         HOST + path,
         data,
-        {
-            "Authorization": authorization,
+        ({"Authorization": authorization} if authorization else {})
+        | {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "afk",
@@ -97,7 +100,7 @@ class SignedIn:
 
     app: GithubApp
     repo: str
-    send: Callable[[str, str, object, str], Any] = request
+    send: Send = request
     clock: Callable[[], float] = time.time
     _token: str = ""
     _until: float = 0
@@ -142,6 +145,39 @@ class SignedIn:
         if done.returncode:
             raise GithubError("the key of the GitHub app cannot be used")
         return (text + b"." + _b64(done.stdout)).decode()
+
+
+def ci_passed(app: GithubApp | None, repo: str, commit: str, send: Send = request) -> bool:
+    """Whether everything that the push of this commit has started ended well. Only reads.
+
+    A public repository needs no app.
+    """
+    path = f"/repos/{repo}/actions/runs?head_sha={commit}&event=push&per_page=100"
+    try:
+        found = SignedIn(app, repo, send)("GET", path) if app else send("GET", path, None, "")
+    except NotFoundError:
+        if not app:
+            raise
+        found = send("GET", path, None, "")
+    newest = {r["workflow_id"]: r for r in sorted(found["workflow_runs"], key=lambda r: r["id"])}
+    return bool(newest) and all(r["conclusion"] == "success" for r in newest.values())
+
+
+def app_problems(app: GithubApp, repo: str, needs: Mapping[str, str], send: Send) -> list[str]:
+    """Why the app cannot do its part in the repository. Reads only, and shows no token."""
+    try:
+        me = f"Bearer {SignedIn(app, repo)._own_word()}"  # noqa: SLF001
+        has = send("GET", f"/repos/{repo}/installation", None, me)["permissions"]
+    except NotFoundError:
+        return [f"is not installed for {repo}"]
+    except GithubError as error:
+        return [str(error)]
+    enough = {"read": {"read", "write"}, "write": {"write"}}
+    return [
+        f"may not {level} {name.replace('_', ' ')}"
+        for name, level in needs.items()
+        if has.get(name) not in enough[level]
+    ]
 
 
 def _b64(data: bytes) -> bytes:

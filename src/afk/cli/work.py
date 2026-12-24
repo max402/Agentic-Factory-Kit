@@ -19,16 +19,18 @@ from afk.engine import owner
 from afk.engine.checks import has_room, run_checks
 from afk.engine.crew import Crew
 from afk.engine.loop import Loop
-from afk.engine.report import MARK, collect, decision_line, words
+from afk.engine.report import MARK, collect, decision_line, news_of_decisions, words
 from afk.engine.service import Switches, serve
+from afk.engine.update import Updates
 from afk.engine.watch import forecast, forecast_words
-from afk.forge.app import SignedIn
+from afk.forge.app import SignedIn, ci_passed
 from afk.forge.github import ask_gh, read_issues, repo_of
 from afk.forge.issues import Copies, copy_now
 from afk.forge.pulls import Pulls
 from afk.forge.sync import MirrorPlan, import_issues
 from afk.machine.login import AtLogin
 from afk.providers.catalog import STEERING
+from afk.workspace.code import OwnCode
 from afk.workspace.git import Workspace
 
 LEAST_ROOM = 10 * 1024**3  # bytes on the disk for one more checkout
@@ -75,7 +77,9 @@ def _state(desk: Desk) -> Path:
 
 def _run(desk: Desk) -> int:
     loop = loop_of(desk)
-    if isinstance(loop.forge, Pulls):
+    if desk.args.only_proofs:
+        loop.forge, loop.only_proofs = None, True  # it pushes nothing, so it needs no way out
+    elif isinstance(loop.forge, Pulls):
         if repo_of(loop.work.main) != desk.project.repo:
             raise ConfigError(f"the origin of this checkout is not {desk.project.repo}")
         loop.place = replace(loop.place, public=loop.forge.is_public())
@@ -89,9 +93,23 @@ def _run(desk: Desk) -> int:
             "afk has no way to GitHub: set project.repo, and the two apps under [github]"
             f" in {machine_file()}"
         )
-    if serve(loop, Switches(_state(desk)), until_done=desk.args.until_done):
+    until_done = desk.args.until_done or desk.args.only_proofs
+    updates = _updates(loop.say)
+    if serve(loop, Switches(_state(desk)), until_done=until_done, updates=updates):
         return 0
     raise ConfigError("the loop of this project runs already")
+
+
+def _updates(say: Callable[[str], None]) -> Updates | None:
+    machine = load_machine(machine_file())
+    if not machine.update_itself:
+        return None
+    code = Path(__file__).resolve().parents[3]
+    repo = repo_of(code) if (code / ".git").exists() else ""
+    if not repo:
+        raise ConfigError("update_itself needs afk to run from a checkout of its repository")
+    tested = partial(ci_passed, machine.writer, repo)
+    return Updates(OwnCode(code), tested, state_folder() / "own", say)
 
 
 def copy_tickets(desk: Desk) -> MirrorPlan:
@@ -147,6 +165,22 @@ def _resume(desk: Desk) -> None:
     desk.say({"paused": False}, "goes on")
 
 
+def _restart(desk: Desk) -> None:
+    """This process runs the new code already, so code that does not even start gets no further."""
+    loop_of(desk)
+    switches = Switches(_state(desk))
+    before = switches.restart()
+    if before is None:
+        raise ConfigError("the loop does not run; start it with `afk run`")
+    for _ in range(90):
+        time.sleep(1)
+        if switches.started() != before and switches.running():
+            said = "restarted with the code as it is now; running agents go on"
+            desk.say({"restarted": True}, said)
+            return
+    raise ConfigError(f"the loop has not come back; see {_state(desk)}")
+
+
 def _stop(desk: Desk) -> None:
     stopped = Switches(_state(desk)).stop()
     said = "stops; the next `afk run` repeats what was running" if stopped else "it does not run"
@@ -191,6 +225,9 @@ def _decisions(desk: Desk) -> None:
     found = [
         d for d in desk.board.decisions() if text in f"{d.question} {d.chosen} {d.why}".lower()
     ]
+    if desk.args.new:
+        since = {d.number for d in news_of_decisions(desk.board, desk.board.mark(MARK))}
+        found = [d for d in found if d.number in since]
     lines = [f"{d.state:<9}{decision_line(d, desk.name)}" for d in found]
     desk.say([asdict(d) for d in found], "\n".join(lines) or "none")
 
@@ -214,6 +251,11 @@ def _session(desk: Desk) -> None:
 def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
     run = command(into, "run", _run, "work on the tickets until `afk stop`")
     run.add_argument("--until-done", action="store_true", help="end when nothing is left to do")
+    run.add_argument(
+        "--only-proofs",
+        action="store_true",
+        help="only add the missing proofs to tickets that are ready otherwise, then end",
+    )
     command(into, "status", _status, "what runs, and why each open ticket is where it is")
     watch = command(into, "watch", _watch, "what afk would do now; starts and changes nothing")
     watch.add_argument("--no-import", action="store_true", help="do not read GitHub before")
@@ -221,6 +263,7 @@ def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
     why.add_argument("ticket")
     command(into, "pause", _pause, "finish what runs and start nothing new")
     command(into, "resume", _resume, "end the pause")
+    command(into, "restart", _restart, "take in new code of afk; the running agents go on")
     command(into, "stop", _stop, "end the loop and the agents it runs")
 
     login = command(into, "login", _login, "start the loop by itself at each login on this Mac")
@@ -231,6 +274,7 @@ def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
     report.add_argument("--told", type=int, metavar="N", help="the owner knows all up to here")
     decisions = command(into, "decisions", _decisions, "all decisions, or those with a text")
     decisions.add_argument("text", nargs="*")
+    decisions.add_argument("--new", action="store_true", help="only those since the last session")
     approve = command(into, "approve", _approve, "allow one step that cannot be undone")
     approve.add_argument("number", type=int)
     change = command(into, "change", _change, "decide something else than afk did, or say no")

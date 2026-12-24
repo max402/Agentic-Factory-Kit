@@ -3,16 +3,21 @@
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from afk.domain.history import Grant, QaResult
 from afk.domain.review import Answer, Cause, Disposition, Status
+from afk.domain.tickets import Criterion, Method, Proof
 from afk.domain.undo import Undo
 
 
 class BadAnswerError(ValueError):
     """The answer has no usable result, so the run counts as one that came to nothing."""
+
+
+class NoProofError(ValueError):
+    """The analyst says that a criterion, as it is written, cannot be proven."""
 
 
 @dataclass(frozen=True)
@@ -48,6 +53,8 @@ class Choice:
     why: str
     options: tuple[str, ...]
     answer: str
+    matters: bool = False
+    parts: tuple["Part", ...] = ()  # more than one ticket takes its place
 
 
 def last_object(text: str) -> dict[str, Any]:
@@ -105,11 +112,18 @@ def read_verdict(text: str) -> Verdict:
     return Verdict(data["approved"], findings, _undo(data))
 
 
-def read_choice(text: str) -> Choice:
+def read_choice(text: str, criteria: Sequence[str] = (), *, may_split: bool = False) -> Choice:
     data = last_object(text)
     chosen = str(data.get("choice"))
+    parts: tuple[Part, ...] = ()
+    if chosen == "split":
+        if not may_split:
+            raise BadAnswerError("this ticket is a part already and is not split again")
+        if not isinstance(data.get("parts"), list):
+            raise BadAnswerError("a split needs its parts")
+        parts = _read_parts(data, criteria).parts
     allowed = {g.value: g for g in (Grant.GO_ON, Grant.FRESH_BUDGET, Grant.SEND_BACK)}
-    if chosen not in allowed and chosen != "drop":
+    if chosen not in allowed and chosen not in {"drop", "split"}:
         raise BadAnswerError(f"{chosen} is not one of the choices")
     if not data.get("why"):
         raise BadAnswerError("the choice has no reason")
@@ -119,6 +133,7 @@ def read_choice(text: str) -> Choice:
         str(data["why"]),
         tuple(str(o) for o in data.get("options") or ()),
         str(data.get("answer") or ""),
+        parts=parts,
     )
 
 
@@ -236,6 +251,7 @@ def read_shape(text: str, criteria: Sequence[str] = (), *, may_split: bool = Tru
                 str(d["why"]),
                 tuple(str(o) for o in d.get("options") or ()),
                 str(d["chosen"]),
+                d.get("matters") is True,
             )
             for d in data.get("decisions") or ()
         )
@@ -246,6 +262,21 @@ def read_shape(text: str, criteria: Sequence[str] = (), *, may_split: bool = Tru
         raise BadAnswerError("`left_over` must be a list")
     fields = {name: data[name] for name in SHAPED}
     return Shaped(fields, decisions, left_over=tuple(map(str, left_over)))
+
+
+def read_proofs(text: str, criteria: Sequence[Criterion]) -> tuple[Criterion, ...]:
+    """The same criteria with their proofs. Not a word of them comes from the answer."""
+    data = last_object(text)
+    if cannot := data.get("cannot"):
+        raise NoProofError("; ".join(f"{i}: {why}" for i, why in dict(cannot).items()))
+    try:
+        found = {str(p["id"]): Proof(Method(p["method"]), str(p["name"])) for p in data["proofs"]}
+    except (KeyError, TypeError, ValueError) as error:
+        raise BadAnswerError(f"the proofs do not have the form: {error!r}") from error
+    asked = [c.id for c in criteria if c.proof is None]
+    if set(found) != set(asked):
+        raise BadAnswerError(f"needs exactly one proof for each of {', '.join(asked)}")
+    return tuple(replace(c, proof=c.proof or found[c.id]) for c in criteria)
 
 
 def _undo(data: Mapping[str, Any]) -> Undo:

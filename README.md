@@ -2,7 +2,7 @@
 
 Continuous software development by AI agents.
 
-afk is at its beginning. It takes tickets from an idea to the merge by itself: it works them out, builds, checks, reviews, repairs and merges. That is tried in a practice repository on one machine. Working through pull requests on GitHub is built, but tried only against a made-up GitHub.
+afk is at its beginning. It takes tickets from an idea to the merge by itself: it works them out, builds, checks, reviews, repairs and merges. That is tried in practice repositories only: one on one machine, and a small one with pull requests on GitHub.
 
 ## Set up a project
 
@@ -26,7 +26,8 @@ architect_on_standard = true        # the architect also reviews standard ticket
 [roles]                 # who may do it; the one with the most of its plan left starts
 dev = ["local-high"]
 senior_dev = ["sonnet-high"]
-reviewer = ["sonnet-low", "opus-medium"]   # must be stronger than the author
+reviewer = ["sonnet-low", "opus-medium"]   # must be stronger than the author, and level 3 or more
+                        # when no reviewer has usage left, reviews wait and other work goes on
 
 [agents.local-high]
 provider = "attic"      # a tool, or a server from machine.toml
@@ -80,15 +81,20 @@ All of them accept `--json`. The board is one file under `~/.local/share/afk/`, 
 afk run
 ```
 
-It gives every ticket its next step until you stop it. Each ticket has a checkout of its own under `~/.afk/work/`; your own checkout is not touched. Only afk commits, pushes and merges, never with force. If afk or the machine stops in the middle, the next `afk run` ends what is left over and repeats the open steps.
+It gives every ticket its next step until you stop it. Each ticket has a checkout of its own under `~/.afk/work/`; your own checkout is not touched. Only afk commits, pushes and merges, never with force. If afk dies in the middle, its agents go on, and the next `afk run` takes them over. After `afk stop` or when the machine went down, it repeats the open steps.
+
+`afk restart` takes in new code of afk within seconds; the running agents go on. Checks and tries by QA start again. If the new code does not even start, the old loop goes on.
+
+When the checks of the base branch itself fail, afk makes a bug ticket for it with the highest priority, and nothing else is merged until it is repaired. Drop that ticket to go on anyway.
 
 | Command | What it does |
 |---|---|
 | `afk watch` | What afk would do now, and with which agent. Starts nothing |
-| `afk run`, `stop`, `pause`, `resume` | The loop. `pause` lets running agents finish |
+| `afk run`, `stop`, `restart`, `pause`, `resume` | The loop. `pause` lets running agents finish |
+| `afk run --only-proofs` | Lets the analyst add missing proofs to tickets that are ready otherwise, for example after an import. Their words stay, nothing is built or pushed |
 | `afk status`, `afk why SHOP-1` | Where each ticket is, and why |
 | `afk report` | The news since the last session |
-| `afk decisions TEXT`, `afk change 12 "…"` | What afk decided, and how to decide something else |
+| `afk decisions TEXT`, `afk change 12 "…"` | What afk decided, and how to decide something else. The report shows only the few that matter, 7 at most; `afk decisions --new` lists all since the last session |
 | `afk approve 14` | Allows one step that cannot be undone |
 | `afk login on`, `off`, `show` | macOS: starts the loop at each login, and again after a breakdown. `show` prints the file and changes nothing |
 | `afk session` | The instructions for a coding tool that goes through the news with you |
@@ -126,6 +132,9 @@ afk starts Claude Code, Codex and Grok Build with the plans you are signed in to
 What belongs to the machine is in `~/.config/afk/machine.toml`. All of it is optional:
 
 ```toml
+update_itself = false        # restart with new code of afk once it is on main and its tests have passed;
+                             # only if afk runs from a clean checkout of main. New code that does not
+                             # start, or breaks down within an hour, is taken back
 heavy_jobs = 1               # builds and full tests at the same time
 closed = ["~/notes"]         # more places closed to agents
 accepted_gaps = []           # ways out you accept: files, write, network, github, keychain
