@@ -1,11 +1,12 @@
 """Reads what agents answer. Each ends its answer with one JSON object of a fixed form."""
 
 import json
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from afk.domain.history import Grant
+from afk.domain.history import Grant, QaResult
 from afk.domain.review import Answer, Cause, Disposition, Status
 from afk.domain.undo import Undo
 
@@ -121,17 +122,110 @@ def read_choice(text: str) -> Choice:
     )
 
 
+@dataclass(frozen=True)
+class Tried:
+    """What QA saw."""
+
+    result: QaResult
+    passed: int
+    failed: int
+    text: str
+    defects: tuple[str, ...] = ()  # besides what was asked
+
+
+def read_tried(text: str, asked: Sequence[str]) -> Tried:
+    data = last_object(text)
+    try:
+        checks = {str(c["id"]): (str(c["result"]), str(c["how"])) for c in data["checks"]}
+        defects = tuple(str(d) for d in data.get("defects") or ())
+    except (KeyError, TypeError, AttributeError) as error:
+        raise BadAnswerError(f"the QA answer does not have the form: {error!r}") from error
+    if missing := [i for i in asked if i not in checks]:
+        raise BadAnswerError(f"QA says nothing about {', '.join(missing)}")
+    if odd := {r for r, _ in checks.values()} - {"pass", "fail", "blocked"}:
+        raise BadAnswerError(f"{', '.join(sorted(odd))} is no result")
+    results = [r for r, _ in checks.values()]
+    passed, failed = results.count("pass"), results.count("fail")
+    result = (
+        QaResult.FAIL if failed else QaResult.PASS if passed == len(results) else QaResult.MISSING
+    )
+    said = "\n".join(f"{i}: {r}, {how}" for i, (r, how) in checks.items())
+    return Tried(result, passed, failed, said, defects)
+
+
+# How test tools say how many tests ran, and how many of them failed.
+_RAN = re.compile(
+    r"(?:Ran|Executed) (\d+) tests?|(\d+) (?:tests? )?pass(?:ed|ing)?\b|Tests run: (\d+)"
+    r"|test result: ok\. (\d+) passed",
+    re.IGNORECASE,
+)
+
+
+def count_tests(output: str) -> int:
+    return max((int(next(g for g in m.groups() if g)) for m in _RAN.finditer(output)), default=0)
+
+
 SHAPED = ("story", "tasks", "criteria", "out_of_scope", "files", "size", "level", "lane")
 
 
 @dataclass(frozen=True)
+class Part:
+    """One of the tickets that a big one becomes. It is worked out on its own later."""
+
+    title: str
+    story: str
+    after: tuple[int, ...]  # places in the list, from 0
+    criteria: tuple[str, ...]  # the numbers of those it takes over
+
+
+@dataclass(frozen=True)
 class Shaped:
-    fields: dict[str, object]  # of the ticket, as plain data
-    decisions: tuple[Choice, ...]  # what the ticket had left open
+    fields: dict[str, object]  # of the ticket, as plain data; empty if it becomes several
+    decisions: tuple[Choice, ...] = ()  # what the ticket had left open
+    parts: tuple[Part, ...] = ()
+    why: str = ""  # it is split
+    left_over: tuple[str, ...] = ()  # wanted, but not in this ticket
 
 
-def read_shape(text: str) -> Shaped:
+MOST_PARTS = 8
+
+
+def _read_parts(data: Mapping[str, Any], criteria: Sequence[str]) -> Shaped:
+    try:
+        parts = tuple(
+            Part(
+                str(p["title"]).strip(),
+                str(p["story"]).strip(),
+                tuple(int(a) - 1 for a in p.get("after") or ()),
+                tuple(str(c) for c in p.get("takes_over") or ()) if criteria else (),
+            )
+            for p in data["parts"]
+        )
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        raise BadAnswerError(f"the parts do not have the form: {error!r}") from error
+    if not 2 <= len(parts) <= MOST_PARTS:
+        raise BadAnswerError(f"a split makes 2 to {MOST_PARTS} parts, not {len(parts)}")
+    if not all(p.title and p.story for p in parts):
+        raise BadAnswerError("each part needs a title and a story")
+    if any(not 0 <= a < i for i, p in enumerate(parts) for a in p.after):
+        raise BadAnswerError("a part can only come after parts that stand before it in the list")
+    taken = [c for p in parts for c in p.criteria]
+    if lost := [c for c in criteria if c not in taken]:
+        raise BadAnswerError(f"no part takes over {', '.join(lost)}")
+    if odd := sorted(set(taken) - set(criteria)):
+        raise BadAnswerError(f"the ticket has no criterion {', '.join(odd)[:200]}")
+    if twice := sorted({c for c in taken if taken.count(c) > 1}):
+        raise BadAnswerError(f"more than one part takes over {', '.join(twice)}")
+    return Shaped({}, parts=parts, why=str(data.get("why") or ""))
+
+
+def read_shape(text: str, criteria: Sequence[str] = (), *, may_split: bool = True) -> Shaped:
+    """`criteria`: the numbers of those that the ticket has already."""
     data = last_object(text)
+    if data.get("parts"):
+        if not may_split:
+            raise BadAnswerError("this ticket is a part already and is not split again")
+        return _read_parts(data, criteria)
     if missing := [name for name in SHAPED if name not in data]:
         raise BadAnswerError(f"the ticket has no {', '.join(missing)}")
     try:
@@ -147,7 +241,11 @@ def read_shape(text: str) -> Shaped:
         )
     except (KeyError, TypeError, AttributeError) as error:
         raise BadAnswerError(f"a decision does not have the form: {error!r}") from error
-    return Shaped({name: data[name] for name in SHAPED}, decisions)
+    left_over = data.get("left_over") or []
+    if not isinstance(left_over, list):
+        raise BadAnswerError("`left_over` must be a list")
+    fields = {name: data[name] for name in SHAPED}
+    return Shaped(fields, decisions, left_over=tuple(map(str, left_over)))
 
 
 def _undo(data: Mapping[str, Any]) -> Undo:

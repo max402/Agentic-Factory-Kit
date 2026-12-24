@@ -18,11 +18,12 @@ from afk.domain.tickets import Lane
 FILE = Path(".afk") / "config.toml"
 KNOWN: dict[str, set[str] | None] = {
     "project": {"key", "repo", "base"},
-    "policy": {"auto_merge", "architect_on_standard", "public_ok", "deploys"},
+    "policy": {"auto_merge", "architect_on_standard", "public_ok", "deploys", "copy_tickets"},
     "paths": {"sensitive", "cannot_undo"},
     "checks": {"commands", "minutes"},
     "import": {"levels"},
     "roles": {"analyst", "architect", "dev", "senior_dev", "reviewer", "qa"},
+    "qa": None,  # the owner names the profiles
     "agents": None,  # the owner names them
 }
 MAX_LEVEL = 5  # tickets need 1 to 3; more is for reviewers of the strongest authors
@@ -36,19 +37,31 @@ class ConfigError(ValueError):
 
 
 @dataclass(frozen=True)
+class QaProfile:
+    """One way to try the product. With both, the agent gets to see what the command printed."""
+
+    name: str
+    command: str = ""  # its output must say how many tests ran
+    task: str = ""  # what an agent with the role qa does to try it
+    minutes: float = 15
+
+
+@dataclass(frozen=True)
 class Project:
     key: str  # in front of every ticket number
     repo: str = ""  # owner/name on GitHub; empty: a project without GitHub
     auto_merge: frozenset[Lane] = AUTO_MERGE
     architect_on_standard: bool = True
-    # GitHub label -> the level an agent needs. Only the import uses it.
     base: str = "main"  # the branch that changes are merged into
     public_ok: bool = False  # the owner allows work although the repository is public
     deploys: bool = False  # a merge into the base branch deploys by itself
+    copy_tickets: bool = False  # to GitHub issues, one way
     sensitive: tuple[str, ...] = ()  # path patterns that make a ticket a careful one
     cannot_undo: tuple[str, ...] = ()  # and those whose merge waits for the owner
     checks: tuple[str, ...] = ()  # shell commands that must pass on every commit
     check_minutes: float = 30
+    qa: Mapping[str, QaProfile] = field(default_factory=dict)
+    # GitHub label -> the level an agent needs. Only the import uses it.
     levels: Mapping[str, int] = field(default_factory=dict)
     agents: Mapping[str, Candidate] = field(default_factory=dict)
     # Who may work in a role, in the owner's order of preference.
@@ -132,14 +145,34 @@ def parse(doc: Mapping[str, object]) -> Project:
         base,
         _flag(policy, "public_ok"),
         _flag(policy, "deploys"),
+        _flag(policy, "copy_tickets"),
         _texts(tables["paths"], "paths", "sensitive"),
         _texts(tables["paths"], "paths", "cannot_undo"),
         _texts(tables["checks"], "checks", "commands"),
         minutes,
+        {name: _qa(name, table) for name, table in tables["qa"].items()},
         _levels(_table(tables["import"], "levels")),
         agents,
         {Role(name): _pool(name, names, agents) for name, names in tables["roles"].items()},
     )
+
+
+def _qa(name: str, table: object) -> QaProfile:
+    where = f"qa.{name}"
+    if not isinstance(table, dict) or not _NAME.fullmatch(name):
+        raise ConfigError("write a QA profile as [qa.NAME]")
+    if unknown := table.keys() - {"command", "task", "minutes"}:
+        raise ConfigError(f"unknown settings: {', '.join(f'{where}.{u}' for u in sorted(unknown))}")
+    command, task, minutes = (
+        table.get("command", ""),
+        table.get("task", ""),
+        table.get("minutes", 15),
+    )
+    if not isinstance(command, str) or not isinstance(task, str) or not (command or task):
+        raise ConfigError(f"{where} needs a command, a task or both")
+    if not isinstance(minutes, int | float) or isinstance(minutes, bool) or minutes <= 0:
+        raise ConfigError(f"{where}.minutes must be a number above 0")
+    return QaProfile(name, command, task, minutes)
 
 
 def _flag(policy: Mapping[str, object], name: str) -> bool:

@@ -24,8 +24,10 @@ from afk.engine.service import Switches, serve
 from afk.engine.watch import forecast, forecast_words
 from afk.forge.app import SignedIn
 from afk.forge.github import ask_gh, read_issues, repo_of
+from afk.forge.issues import Copies, copy_now
 from afk.forge.pulls import Pulls
-from afk.forge.sync import import_issues
+from afk.forge.sync import MirrorPlan, import_issues
+from afk.machine.login import AtLogin
 from afk.providers.catalog import STEERING
 from afk.workspace.git import Workspace
 
@@ -57,7 +59,7 @@ def loop_of(desk: Desk) -> Loop:
         Crew(project, machine, os.environ),
         work,
         _state(desk) / "runs",
-        partial(run_checks, project, machine, os.environ),
+        partial(run_checks, machine, os.environ),
         # Without a repository on GitHub nothing gets public. With one, `run` looks.
         Place(bool(project.repo), project.public_ok, project.deploys),
         forge=pulls,
@@ -77,6 +79,9 @@ def _run(desk: Desk) -> int:
         if repo_of(loop.work.main) != desk.project.repo:
             raise ConfigError(f"the origin of this checkout is not {desk.project.repo}")
         loop.place = replace(loop.place, public=loop.forge.is_public())
+        if desk.project.copy_tickets:
+            writer, repo = loop.forge.writer, desk.project.repo
+            loop.aside = Copies(desk.board, writer, repo, desk.project.key, loop.say)
         if why := why_not(Act.PUSH_BRANCH, loop.place):
             raise ConfigError(f"{why}. If afk may work there, set policy.public_ok to true")
     elif not loop.work.is_practice():
@@ -87,6 +92,19 @@ def _run(desk: Desk) -> int:
     if serve(loop, Switches(_state(desk)), until_done=desk.args.until_done):
         return 0
     raise ConfigError("the loop of this project runs already")
+
+
+def copy_tickets(desk: Desk) -> MirrorPlan:
+    """Once, for `afk sync`. The loop does it by itself."""
+    forge, project = loop_of(desk).forge, desk.project
+    if not project.copy_tickets:
+        raise ConfigError("copying is off; set policy.copy_tickets to true, or use --dry-run")
+    if not isinstance(forge, Pulls):
+        raise ConfigError(f"set project.repo, and the two apps under [github] in {machine_file()}")
+    place = Place(forge.is_public(), project.public_ok, project.deploys)
+    if why := why_not(Act.COMMENT, place):
+        raise ConfigError(f"{why}. If afk may write there, set policy.public_ok to true")
+    return copy_now(desk.board, forge.writer, project.repo, project.key)
 
 
 def _status(desk: Desk) -> None:
@@ -133,6 +151,28 @@ def _stop(desk: Desk) -> None:
     stopped = Switches(_state(desk)).stop()
     said = "stops; the next `afk run` repeats what was running" if stopped else "it does not run"
     desk.say({"stopped": stopped}, said)
+
+
+def at_login(desk: Desk) -> AtLogin:
+    checkout = main_checkout(desk.args.project).resolve()
+    return AtLogin(desk.project.key, checkout, _state(desk) / "loop.log", os.environ)
+
+
+def _login(desk: Desk) -> None:
+    start = at_login(desk)
+    if desk.args.what == "show":
+        desk.say({"file": str(start.file), "text": start.text()}, start.text().rstrip())
+    elif desk.args.what == "on":
+        start.turn_on()
+        said = f"on: the loop runs now and after each login. It writes to {start.log}"
+        desk.say({"on": True, "file": str(start.file)}, said)
+    elif desk.args.what == "off":
+        was = start.turn_off()
+        said = "off, and the loop that it had started has ended" if was else "it was off already"
+        desk.say({"on": False}, said)
+    else:
+        on = start.is_on()
+        desk.say({"on": on}, "on" if on else "off; `afk login on` starts the loop at each login")
 
 
 def _report(desk: Desk) -> None:
@@ -182,6 +222,9 @@ def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
     command(into, "pause", _pause, "finish what runs and start nothing new")
     command(into, "resume", _resume, "end the pause")
     command(into, "stop", _stop, "end the loop and the agents it runs")
+
+    login = command(into, "login", _login, "start the loop by itself at each login on this Mac")
+    login.add_argument("what", nargs="?", choices=["on", "off", "show"], help="show: the file")
 
     report = command(into, "report", _report, "the news since the last session")
     report.add_argument("--since", choices=["last", "start"], default="last")

@@ -8,6 +8,9 @@ from afk.board.store import DECISION, Board, Decision
 from afk.domain.lifecycle import FINISHED, State
 
 MARK = "reported"
+UNPROVEN = "unproven"
+SPLIT = "split"
+OWNER = "owner"
 
 
 @dataclass(frozen=True)
@@ -17,6 +20,9 @@ class Report:
     finished: list[tuple[int, str]]
     parked: list[tuple[int, str, str]]
     trouble: list[tuple[int, str, str]]
+    unproven: list[tuple[int, str, str]]
+    found: list[tuple[int, str]]  # by afk, while it worked on something else
+    split: list[tuple[int, str, list[int], str]]
     states: dict[str, int]
     until: int  # what the coordinator gives back when it has told all of it
 
@@ -31,6 +37,8 @@ def collect(board: Board, after: int) -> Report:
         state = e.detail.get("state")
         if e.what == "moved" and isinstance(state, list):
             moved[e.ticket] = (str(state[-1]), e.why)
+        if e.what in {"moved", SPLIT}:
+            failed.pop(e.ticket, None)  # it went on, so the trouble is over
         if e.what in {"failed", "away"}:
             failed[e.ticket] = e.why
     return Report(
@@ -47,9 +55,24 @@ def collect(board: Board, after: int) -> Report:
             for n, why in failed.items()
             if tickets[n].state not in FINISHED | {State.PARKED}
         ],
+        [(e.ticket, tickets[e.ticket].title, e.why) for e in news if e.what == UNPROVEN],
+        [
+            (e.ticket, tickets[e.ticket].title)
+            for e in news
+            if e.what == "created" and e.who != OWNER and tickets[e.ticket].discovered_from
+        ],
+        [
+            (e.ticket, tickets[e.ticket].title, _numbers(e.detail["parts"]), e.why)
+            for e in news
+            if e.what == SPLIT
+        ],
         dict(Counter(t.state.value for t in tickets.values())),
         until,
     )
+
+
+def _numbers(value: object) -> list[int]:
+    return [int(v) for v in value] if isinstance(value, list) else []
 
 
 def words(r: Report, name: Callable[[int], str]) -> str:
@@ -60,6 +83,18 @@ def words(r: Report, name: Callable[[int], str]) -> str:
             [decision_line(d, name) for d in r.decided],
         ),
         ("Finished", [f"{name(n)}  {title}" for n, title in r.finished]),
+        (
+            "Not proven after the merge",
+            [f"{name(n)}  {t}: {why[:300]}" for n, t, why in r.unproven],
+        ),
+        (
+            "Split, because one ticket was too big",
+            [
+                f"{name(n)}  {title}: {', '.join(map(name, parts))}. {why}"
+                for n, title, parts, why in r.split
+            ],
+        ),
+        ("Found by afk", [f"{name(n)}  {title}" for n, title in r.found]),
         ("Put aside", [f"{name(n)}  {title}: {why}" for n, title, why in r.parked]),
         ("Attention", [f"{name(n)}  {title}: {why[:200]}" for n, title, why in r.trouble]),
     ]
