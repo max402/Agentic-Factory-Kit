@@ -59,6 +59,11 @@ class BranchMoved:
 
 
 @dataclass(frozen=True)
+class BaseConflict:
+    """The base branch does not fit any more. Somebody has to bring the two together."""
+
+
+@dataclass(frozen=True)
 class SeniorMoved:
     to: Senior
     commit: str = ""
@@ -107,7 +112,11 @@ class Grant(StrEnum):
     GO_ON = "go_on"  # the question is answered, the counters stay
     FRESH_BUDGET = "fresh_budget"  # the review counters start again, with a review
     SEND_BACK = "send_back"  # the same, but a repair comes first
-    ACCEPT = "accept"  # good enough as it is on this commit
+    ACCEPT = "accept"  # good enough as it is on this commit; only the owner may say so
+    ALLOW = "allow"  # go on with the step that cannot be undone, for this commit; owner only
+
+
+OWNER_ONLY = frozenset({Grant.ACCEPT, Grant.ALLOW})
 
 
 @dataclass(frozen=True)
@@ -115,8 +124,27 @@ class OwnerAnswered:
     grant: Grant
 
 
+@dataclass(frozen=True)
+class AfkDecided:
+    """afk's own way out of a dead end. It has one for each ticket."""
+
+    grant: Grant
+
+    def __post_init__(self) -> None:
+        if self.grant in OWNER_ONLY:
+            raise ValueError(f"only the owner can answer {self.grant}")
+
+
 type Event = (
-    Worked | BranchMoved | SeniorMoved | Reviewed | ArchitectReviewed | QaRan | OwnerAnswered
+    Worked
+    | BranchMoved
+    | BaseConflict
+    | SeniorMoved
+    | Reviewed
+    | ArchitectReviewed
+    | QaRan
+    | OwnerAnswered
+    | AfkDecided
 )
 
 
@@ -131,11 +159,15 @@ class Record:
     repairs_before_review: int = 0
     empty_builds: int = 0  # builds in a row that pushed nothing
     repair_owed: bool = False
-    sent_back: bool = False  # the owner wants a repair; it uses up none of the limits
+    # Repairs that use up none of the limits: the owner wants one, or the base branch conflicts.
+    sent_back: bool = False
+    conflict: bool = False
     verdict: Verdict | None = None  # of the last counted pass
     hold: Reviewed | None = None  # a review since then that used up no pass
     approved: bool = False
     accepted: bool = False
+    allowed: bool = False  # the owner agreed to what cannot be undone, for this commit
+    decided: bool = False  # afk has used its own decision
     architect_approved: bool | None = None  # None: did not look at this commit
     senior: Senior = Senior.AVAILABLE
     causes: tuple[Cause, ...] = ()
@@ -150,7 +182,7 @@ def add_up(history: Sequence[Event]) -> Record:
     return record
 
 
-def _add(r: Record, event: Event) -> Record:
+def _add(r: Record, event: Event) -> Record:  # noqa: C901  one case for each event
     match event:
         case Worked():
             return _worked(r, event)
@@ -164,6 +196,8 @@ def _add(r: Record, event: Event) -> Record:
                     architect_approved=r.architect_approved,
                 )
             return moved
+        case BaseConflict():
+            return replace(r, conflict=True)
         case SeniorMoved():
             if event.to not in SENIOR_MOVES[r.senior]:
                 raise ValueError(f"the senior attempt cannot go from {r.senior} to {event.to}")
@@ -177,12 +211,15 @@ def _add(r: Record, event: Event) -> Record:
         case QaRan():
             return _qa_ran(r, event)
         case OwnerAnswered():
-            return _answered(r, event)
+            return _answered(r, event.grant)
+        case AfkDecided():
+            return replace(_answered(r, event.grant), decided=True)
 
 
 def _new_commit(r: Record, commit: str) -> Record:
     if not commit or commit == r.commit:
         return r
+    r = replace(r, conflict=False)
     waited = r.hold is not None and r.hold.verdict is Verdict.EVIDENCE_HOLD
     return replace(
         r,
@@ -190,6 +227,7 @@ def _new_commit(r: Record, commit: str) -> Record:
         hold=None if waited else r.hold,
         approved=False,
         accepted=False,
+        allowed=False,
         architect_approved=None,
         qa={},
         fruitless_qa={},
@@ -202,7 +240,7 @@ def _worked(r: Record, event: Worked) -> Record:
         after = replace(after, architect_approved=None)
     if not r.commit:
         return replace(after, empty_builds=0 if event.commit else r.empty_builds + 1)
-    if r.sent_back:
+    if r.sent_back or r.conflict:
         return after
     if r.passes:
         return replace(after, repairs=r.repairs + 1)
@@ -244,13 +282,15 @@ def _qa_ran(r: Record, event: QaRan) -> Record:
     )
 
 
-def _answered(r: Record, event: OwnerAnswered) -> Record:
+def _answered(r: Record, grant: Grant) -> Record:
     # An answer is new input, so a hold ends and a fruitless attempt may be tried again.
     held = r.hold if r.hold and r.hold.verdict is Verdict.AWAITING_SENIOR else None
     r = replace(r, hold=held, empty_builds=0, fruitless_qa={}, sent_back=False)
-    if event.grant is Grant.ACCEPT:
+    if grant is Grant.ALLOW:
+        return replace(r, allowed=True)
+    if grant is Grant.ACCEPT:
         return replace(r, accepted=True)
-    if event.grant in (Grant.FRESH_BUDGET, Grant.SEND_BACK):
+    if grant in (Grant.FRESH_BUDGET, Grant.SEND_BACK):
         return replace(
             r,
             passes=0,
@@ -262,6 +302,6 @@ def _answered(r: Record, event: OwnerAnswered) -> Record:
             hold=None,
             approved=False,
             architect_approved=None,
-            sent_back=event.grant is Grant.SEND_BACK and bool(r.commit),
+            sent_back=grant is Grant.SEND_BACK and bool(r.commit),
         )
     return r
