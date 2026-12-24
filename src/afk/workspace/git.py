@@ -6,9 +6,10 @@ branch is merged into the ticket's branch, and a merge that has already happened
 
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
@@ -70,15 +71,31 @@ class Workspace:
     def _prepare(self, ticket: int) -> Path:
         path = self.path(ticket)
         self.fetch()
+        self._clear_half_made(path)
         if (path / ".git").exists():
             return path
         self.folder.mkdir(parents=True, exist_ok=True)
         self._git(self.main, "worktree", "prune")
         branch = self.branch(ticket)
         known = self._ask(self.main, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")
-        start = [branch] if known else ["-b", branch, self.remote_base]
-        self._git(self.main, "worktree", "add", "--no-track", str(path), *start)
+        start = [branch] if known else ["--no-track", "-b", branch, self.remote_base]
+        self._git(self.main, "worktree", "add", str(path), *start)
         return path
+
+    @staticmethod
+    def _clear_half_made(path: Path) -> None:
+        """git died while it made the checkout, so nobody has worked in it.
+
+        Its lock is still there then, or it has not listed the files yet.
+        """
+        with suppress(OSError):
+            points_to = (path / ".git").read_text(encoding="utf-8").partition("gitdir: ")[2]
+            place = Path(points_to.strip())
+            lock = place / "locked"
+            making = lock.exists() and lock.read_text(encoding="utf-8").strip() == "initializing"
+            if place.is_dir() and (making or not (place / "index").exists()):
+                shutil.rmtree(path)
+                lock.unlink(missing_ok=True)
 
     def is_practice(self) -> bool:
         """The remote is a folder on this machine, so nothing that is pushed gets out."""
@@ -102,6 +119,22 @@ class Workspace:
             self._git(self.main, "worktree", "remove", "--force", str(path))  # ignored files too
             self._git(self.main, "branch", "-D", self.branch(ticket))
         return True
+
+    def settle(self, ticket: int, commit: str, keep: Path) -> Path:
+        """The checkout with exactly this commit, for whoever judges it.
+
+        What a run has left there without a commit goes into the file `keep`.
+        """
+        path = self.prepare(ticket)
+        if self.dirty(ticket):
+            self._git(path, "add", "-A")
+            keep.parent.mkdir(parents=True, exist_ok=True)
+            left = self._git(path, "diff", "--cached", "--binary", "HEAD")
+            keep.write_text(left + "\n", encoding="utf-8", errors="replace")
+            self._git(path, "reset", "-q", "--hard")
+        if (head := self.head(ticket)) != commit:
+            raise GitError(f"the checkout is at {head[:10]}, and {commit[:10]} has to be judged")
+        return path
 
     def show(self, ticket: int, commit: str) -> None:
         """Puts another commit into the checkout, to look at. The branch stays where it is."""
