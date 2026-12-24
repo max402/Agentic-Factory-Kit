@@ -4,7 +4,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 
-from afk.board.store import DECISION, HISTORY, Board, BoardError, Decision, Entry
+from afk.board.store import DECISION, HISTORY, Board, BoardError, Decision, Entry, Talk
 from afk.domain.lifecycle import FINISHED, Role, State
 from afk.domain.milestones import milestones
 from afk.domain.staffing import Candidate
@@ -57,6 +57,7 @@ class Today:
     working: list[Work]
     changed: list[Changed]
     expected_before: Mapping[int, float | None]  # the milestones' dates as of yesterday
+    talk: Talk | None  # the last one
 
 
 @dataclass(frozen=True)
@@ -118,6 +119,7 @@ class Day:
     finished: int = 0
     sent_back: int = 0
     tokens: int = 0
+    talked: float = 0  # minutes of the owner's time
 
 
 @dataclass
@@ -171,6 +173,7 @@ def today(board: Board, around: Around) -> Today:
         working(board, around),
         [c for n, c in changes(board).items() if n in news],
         {m.number: m.expected for m in milestones(tickets, done_at, around.now - DAY)},
+        next(reversed(board.talks()), None),
     )
 
 
@@ -343,6 +346,9 @@ def results(board: Board, around: Around) -> Results:
         if e.what in RUNS:
             day.tokens += _tokens(e)
             _count(agents.setdefault(e.who, AgentResult(e.who)), e)
+    for talk in board.talks():
+        if day := days.get(datetime.fromisoformat(talk.at).astimezone().date()):
+            day.talked += talk.minutes or 0
     order = sorted(agents.values(), key=lambda a: -a.runs)
     return Results(list(days.values()), order, len(done), len(done - back))
 

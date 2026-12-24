@@ -39,7 +39,15 @@ from afk.domain.history import (
 )
 from afk.domain.lanes import lane_for_change
 from afk.domain.lifecycle import FINISHED, Role, State, after_work
-from afk.domain.planner import Action, Situation, Step, Waiting, next_step, senior_available
+from afk.domain.planner import (
+    CANNOT_UNDO,
+    Action,
+    Situation,
+    Step,
+    Waiting,
+    next_step,
+    senior_available,
+)
 from afk.domain.priority import open_blockers, queue_key, settle_priorities, waits_for
 from afk.domain.proofs import lacks_only_proofs, proof_problems, required_profiles
 from afk.domain.review import (
@@ -62,6 +70,7 @@ from afk.engine.cost import RAN, WASTED, used
 from afk.engine.crew import Done, Nobody, Task
 from afk.engine.health import Health, Improve, lessons_for, propose
 from afk.engine.report import SPLIT, UNPROVEN
+from afk.engine.wiki import pages_for
 from afk.machine.processes import end_left_over, goes_on
 from afk.providers.tool import Outcome
 from afk.workspace.git import Workspace
@@ -658,9 +667,13 @@ class Loop:
                 return
             if old.commit != commit or old.question != step.reason:
                 self.board.put_decision(replace(old, state="changed", why="asked again"))
+        doubt = CANNOT_UNDO in step.reason
+        more = _last_waits(self.board.events(ticket.number)) if doubt else {}
         question = Decision(
             step.reason, "", "only the owner can decide this", ticket.number,
             ("merge it", "send it back"), "", "waiting", commit,
+            effects=(more.get("if_yes", ""), more.get("if_no", "")),
+            lost=more.get("lost", ""), advice=more.get("advice", ""),
         )  # fmt: skip
         number = self.board.put_decision(question)
         self.say(f"{self.name(ticket.number)}: decision {number} waits for you: {step.reason}")
@@ -699,13 +712,23 @@ class Loop:
         self._spent.pop(str(done.logs), None)
         propose(self.board, number, done.agent.name, done.reply.text)
         detail = used(role, done)
-        said = {"undo": undo.value} if undo else {}
+        said = answers.for_the_owner(done.reply.text)
+        if undo:
+            said["undo"] = undo.value
         self.board.note(number, done.agent.name, RAN, "", detail | said)
+
+    def _background(self, ticket: Ticket) -> str:
+        """What is not in the ticket: pages of the wiki and the lessons of others."""
+        found = list[tuple[str, str]]()
+        if self.project.wiki:
+            folder = self.work.main / self.project.wiki
+            found = [(p.path.name, p.text) for p in pages_for(folder, ticket)]
+        return prompts.wiki(found) + prompts.lessons(lessons_for(self.board, ticket))
 
     def _write(self, ticket: Ticket, step: Step, s: Situation, logs: Path, tries: int) -> Work:
         n, text = ticket.number, prompts.ticket_text(ticket, self.name(ticket.number))
         text += self._earlier(ticket)
-        text += prompts.lessons(lessons_for(self.board, ticket))
+        text += self._background(ticket)
         senior = step.action is Action.SENIOR_ATTEMPT
         devs, seniors = (self.project.roles.get(r, ()) for r in (Role.DEV, Role.SENIOR_DEV))
         strongest = max((c.level for c in (seniors if senior else devs)), default=1)
@@ -1168,7 +1191,7 @@ class Loop:
             whole = prompts.ticket_text(self.board.ticket(parent), self.name(parent))
             text += f"\n\nIt is one part of this bigger one. Work out only the part.\n\n{whole}"
             text += self._earlier(ticket)
-        text += prompts.lessons(lessons_for(self.board, ticket))
+        text += self._background(ticket)
         text += prompts.product(self.board.brief())
         prompt = prompts.shape(text, wrong, profiles, self._levels(), may_split=may_split)
         has = [c.id for c in ticket.criteria]
@@ -1294,6 +1317,9 @@ class Loop:
     def _shaped(self, n: int, done: Done, shaped: answers.Shaped) -> None:
         who = done.agent.name
         self._note_run(n, Role.ANALYST, done)
+        if self.board.ticket(n).state is not State.SHAPING:
+            self.board.note(n, WHO, "dropped", "the owner has moved the ticket in the meantime")
+            return
         self.board.edit(n, from_data(shaped.fields) | {"open_questions": ()}, who, "worked out")
         told = False
         for d in shaped.decisions:
@@ -1455,6 +1481,12 @@ def _answers_before(events: Sequence[Entry]) -> list[str]:
     return _texts(
         next((e.detail["answers"] for e in reversed(events) if "answers" in e.detail), [])
     )
+
+
+def _last_waits(events: Sequence[Entry]) -> dict[str, str]:
+    """What the newest agent with a doubt has told the owner."""
+    found = next((e.detail["waits"] for e in reversed(events) if e.detail.get("waits")), {})
+    return {str(k): str(v) for k, v in found.items()} if isinstance(found, dict) else {}
 
 
 def _last_reviewed(events: Sequence[Entry]) -> str:
