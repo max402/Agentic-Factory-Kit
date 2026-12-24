@@ -2,24 +2,31 @@
 
 import argparse
 import os
+import shlex
+import shutil
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import asdict, replace
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from importlib.resources import files
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from afk.board.store import Board
 from afk.config.machine import load_machine, machine_file, state_folder
 from afk.config.project import ConfigError, Places, Project, main_checkout
 from afk.domain.lifecycle import FINISHED, State
+from afk.domain.tickets import Ticket
 from afk.domain.undo import Act, Place, why_not
 from afk.engine import owner
 from afk.engine.checks import has_room, run_checks
+from afk.engine.cost import cost_of, cost_words
 from afk.engine.crew import Crew
+from afk.engine.health import SIGN, all_lessons, judge
 from afk.engine.loop import Loop
-from afk.engine.report import MARK, collect, decision_line, news_of_decisions, words
+from afk.engine.report import MARK, OWNER, collect, decision_line, news_of_decisions, words
 from afk.engine.service import Switches, serve
 from afk.engine.update import Updates
 from afk.engine.watch import forecast, forecast_words
@@ -29,10 +36,12 @@ from afk.forge.issues import Copies, copy_now
 from afk.forge.pulls import Pulls
 from afk.forge.sync import MirrorPlan, import_issues
 from afk.machine.login import AtLogin
-from afk.providers.catalog import STEERING
+from afk.providers.catalog import STEERING, tool_of
+from afk.providers.tool import talk
 from afk.workspace.code import OwnCode
 from afk.workspace.git import Workspace
 
+OWN_KEY = "AFK"  # the project in which afk works on itself
 LEAST_ROOM = 10 * 1024**3  # bytes on the disk for one more checkout
 
 
@@ -68,7 +77,42 @@ def loop_of(desk: Desk) -> Loop:
         guarded=STEERING,
         say=lambda text: print(time.strftime("%H:%M:%S"), text, flush=True),
         has_room=lambda: has_room(folder, LEAST_ROOM),
+        improve=partial(_improve, project.key),
     )
+
+
+def _improve(key: str, title: str, story: str) -> str:
+    """Puts a fault of afk on afk's own board, if the owner has one, as an idea."""
+    own = Places.of(OWN_KEY)
+    if not own.board.exists():
+        return ""
+    with Board.open(own.board, own.backups) as board:
+        old = [n for n, t in board.tickets().items() if t.title == title]
+        number = old[0] if old else board.add(Ticket(0, title, story=story), f"afk in {key}")
+    return f"{OWN_KEY}-{number}"
+
+
+def _health(desk: Desk) -> None:
+    if desk.args.now:
+        found, _ = loop_of(desk).health.new_signs()
+        text = "\n".join(f"{s.text} ({', '.join(map(desk.name, s.tickets))})" for s in found)
+        desk.say([asdict(s) for s in found], text or "no new signs of trouble")
+        return
+    judged = desk.board.noted(SIGN)[-20:]
+    lines = [f"{e.at[:16]}  {e.detail['sign']}: {e.detail['verdict']}. {e.why}" for e in judged]
+    desk.say([asdict(e) for e in judged], "\n".join(lines) or "nothing was judged yet")
+
+
+def _lessons(desk: Desk) -> None:
+    for number, keep in ((desk.args.keep, True), (desk.args.drop, False)):
+        if number is not None:
+            text = judge(desk.board, number, OWNER, keep=keep)
+            desk.say({"number": number, "keep": keep}, f"{'kept' if keep else 'dropped'}: {text}")
+            return
+    found = all_lessons(desk.board)
+    words = {None: "proposed", True: "kept", False: "refused"}
+    lines = [f"{x.number:>3} {words[x.kept]:<9} {x.text}" for x in found]
+    desk.say([asdict(x) for x in found], "\n".join(lines) or "none yet")
 
 
 def _state(desk: Desk) -> Path:
@@ -220,6 +264,14 @@ def _report(desk: Desk) -> None:
     desk.say(asdict(found), words(found, desk.name) + end)
 
 
+def _cost(desk: Desk) -> None:
+    since = ""
+    if desk.args.days is not None:
+        since = (datetime.now(UTC) - timedelta(days=desk.args.days)).isoformat(timespec="seconds")
+    cost = cost_of(desk.board, since)
+    desk.say(asdict(cost), cost_words(cost, desk.name))
+
+
 def _decisions(desk: Desk) -> None:
     text = " ".join(desk.args.text).lower()
     found = [
@@ -243,12 +295,52 @@ def _change(desk: Desk) -> None:
 
 
 def _session(desk: Desk) -> None:
-    text = (files("afk.cli") / "session.md").read_text(encoding="utf-8")
-    prompt = text.replace("{project}", str(main_checkout(desk.args.project)))
+    prompt = _prompt(desk, "first.md" if desk.args.first else "session.md")
+    if desk.args.task:
+        prompt = _prompt(desk, "task.md")
     desk.say({"prompt": prompt}, prompt)
 
 
-def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
+def _prompt(desk: Desk, name: str) -> str:
+    text = (files("afk.cli") / name).read_text(encoding="utf-8")
+    program = shlex.join([sys.executable, "-P", "-m", "afk.cli.main"])
+    text = text.replace("{program}", shutil.which("afk") or program)
+    return text.replace("{project}", str(main_checkout(desk.args.project).resolve()))
+
+
+def _skills(args: argparse.Namespace) -> int:
+    """Each one only leads to a command, so an old copy never says something old."""
+    for source in sorted((files("afk.cli") / "skills").iterdir(), key=lambda f: f.name):
+        name, text = source.name.removesuffix(".md"), source.read_text(encoding="utf-8")
+        target = args.folder.expanduser() / name / "SKILL.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        print(target)
+    return 0
+
+
+def _coordinator(desk: Desk) -> None:
+    """Becomes the coding tool, so that the owner can talk to it."""
+    provider = load_machine(machine_file()).provider(desk.args.tool)
+    first = desk.args.first or not (desk.board.brief() or desk.board.tickets())
+    prompt = _prompt(desk, "first.md" if first else "session.md")
+    command = talk(tool_of(provider), prompt, os.environ)
+    os.chdir(main_checkout(desk.args.project))
+    os.execv(command[0], command)  # noqa: S606
+
+
+def _brief(desk: Desk) -> None:
+    if desk.args.file:
+        source = desk.args.file
+        text = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
+        desk.board.put_brief(text, desk.args.by)
+        desk.say({"saved": True}, "saved; the analyst and the architect get it from now on")
+        return
+    text = desk.board.brief()
+    desk.say({"brief": text}, text or "there is none; `afk session --first` leads to one")
+
+
+def add(command: Callable[..., argparse.ArgumentParser], into: Any) -> None:  # noqa: ANN401
     run = command(into, "run", _run, "work on the tickets until `afk stop`")
     run.add_argument("--until-done", action="store_true", help="end when nothing is left to do")
     run.add_argument(
@@ -272,6 +364,8 @@ def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
     report = command(into, "report", _report, "the news since the last session")
     report.add_argument("--since", choices=["last", "start"], default="last")
     report.add_argument("--told", type=int, metavar="N", help="the owner knows all up to here")
+    cost = command(into, "cost", _cost, "the tokens used, by kind of work, agent and ticket")
+    cost.add_argument("--days", type=float, help="only the last days (default: everything)")
     decisions = command(into, "decisions", _decisions, "all decisions, or those with a text")
     decisions.add_argument("text", nargs="*")
     decisions.add_argument("--new", action="store_true", help="only those since the last session")
@@ -282,4 +376,23 @@ def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
     change.add_argument("to", help="what the owner wants instead")
     for parser in (approve, change):
         parser.add_argument("--words", default="", help="what the owner said")
-    command(into, "session", _session, "the prompt for the daily session")
+    session = command(into, "session", _session, "the prompt for the daily session")
+    kinds = session.add_mutually_exclusive_group()
+    kinds.add_argument("--first", action="store_true", help="for the first talk about a product")
+    kinds.add_argument(
+        "--task", action="store_true", help="the short text for a scheduled task that starts it"
+    )
+    talk_to = command(into, "coordinator", _coordinator, "open a coding tool and talk to it")
+    talk_to.add_argument("tool", help="its name, or that of a provider in machine.toml")
+    talk_to.add_argument("--first", action="store_true", help="talk about the product first")
+    health = command(into, "health", _health, "signs of trouble, and what came of them")
+    health.add_argument("--now", action="store_true", help="look now, without asking a model")
+    lessons = command(into, "lessons", _lessons, "what agents have learned about this project")
+    lessons.add_argument("--keep", type=int, metavar="N", help="tell it to the next agents")
+    lessons.add_argument("--drop", type=int, metavar="N", help="do not tell it any more")
+    skills = into.add_parser("skills", help="write afk's skills for coding tools into a folder")
+    skills.add_argument("folder", type=Path, help="such as .agents/skills in the project")
+    skills.set_defaults(alone=_skills)
+    brief = command(into, "brief", _brief, "what the product is for, as the owner said it")
+    brief.add_argument("--file", metavar="FILE", help="save this text; - for stdin")
+    brief.add_argument("--by", default="owner", help="who does this (default: owner)")

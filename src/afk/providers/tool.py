@@ -72,6 +72,7 @@ class Reply:
     resets_at: float | None = None  # with LIMIT, when the tool says so
     input_tokens: int = 0  # cached ones included
     output_tokens: int = 0
+    cached_tokens: int | None = None  # of the input, read again for little; None: not said
 
 
 class Tool(Protocol):
@@ -123,6 +124,11 @@ def program(tool: Tool, env: Mapping[str, str]) -> str:
     if not found:
         raise ToolError(f"{tool.program} is not installed")
     return found
+
+
+def talk(tool: Tool, prompt: str, env: Mapping[str, str]) -> list[str]:
+    """Opens it for the owner, in the owner's own setup. All of them take the first words so."""
+    return [program(tool, env), prompt]
 
 
 def ask(command: Sequence[str], env: Mapping[str, str], cwd: Path | None = None) -> str:

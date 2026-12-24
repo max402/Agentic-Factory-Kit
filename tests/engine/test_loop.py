@@ -97,7 +97,7 @@ class Outside:
     def branch(n: int) -> str:
         return f"afk/{n}"
 
-    def change(self, n: int, since: str = "") -> Change:  # noqa: ARG002
+    def change(self, n: int, since: str = "", only: object = ()) -> Change:  # noqa: ARG002
         name = "db/migrations/1.sql" if n in self.risky else f"src/{n}.py"
         return Change({name: "DROP TABLE a;" if n in self.risky else "x = 1"}, 1, "diff")
 
@@ -340,6 +340,24 @@ def part(title: str, *after: int, criteria: Sequence[str] = ()) -> dict[str, obj
     return {"title": title, "story": f"I want {title}", "after": after, "takes_over": criteria}
 
 
+def test_the_brief_goes_to_those_who_decide_about_the_product(board: Board, tmp_path: Path) -> None:
+    board.put_brief("Children use it.", "owner")
+    board.move(board.add(Ticket(0, "A shop"), "me"), State.SHAPING, "me")
+    outside = Outside(luck_of(1))
+    seen: dict[Role, bool] = {}
+    plain = outside.answer
+
+    def answer(task: Task) -> dict[str, object]:
+        seen[task.role] = "Children use it." in task.prompt
+        return plain(task)
+
+    outside.answer = answer  # type: ignore[method-assign]
+    run(board, outside, tmp_path)
+    assert seen[Role.ANALYST]
+    assert not seen[Role.REVIEWER]
+    assert seen.get(Role.ARCHITECT, True)
+
+
 def test_a_ticket_that_is_too_big_becomes_several(board: Board, tmp_path: Path) -> None:
     proof = Proof(Method.CI, "test_a")
     has = tuple(Criterion(f"AC{i}", f"It does {i}.", proof) for i in (1, 2))
@@ -358,6 +376,7 @@ def test_a_ticket_that_is_too_big_becomes_several(board: Board, tmp_path: Path) 
     assert "First count the things" not in prompts[1]
     assert "A shop" in prompts[1]
     assert collect(board, 0).split == [(big, "A shop", [one.number, two.number], "two weeks")]
+    assert collect(board, 0).milestones == []  # it has ended
 
 
 def test_what_a_ticket_leaves_over_is_not_lost(board: Board, tmp_path: Path) -> None:
@@ -535,3 +554,28 @@ def test_an_agent_whose_step_is_no_longer_wanted_is_ended(board: Board, tmp_path
     loop_for(board, Outside(luck_of(1)), tmp_path).recover()
     assert agent.wait(5) != 0
     assert board.steps()[n].logs == ""
+
+
+def test_a_second_review_gets_only_the_repair(board: Board, tmp_path: Path) -> None:
+    n = board.add(ticket(1), "me")
+    outside = Outside(luck_of(1))
+    prompts: list[str] = []
+    plain = outside.answer
+
+    def answer(task: Task) -> dict[str, object]:
+        said = plain(task)
+        if task.role is Role.REVIEWER:
+            prompts.append(task.prompt)
+            state = "open" if len(prompts) == 1 else "resolved"
+            said["findings"] = [
+                {"cause": "C1", "state": state, "blocking": True, "where": "a:1", "text": "wrong"}
+            ]
+            said["criteria"] = [{"id": "AC1", "status": "pass", "evidence": "test_one"}]
+        return said
+
+    outside.answer = answer  # type: ignore[method-assign]
+    run(board, outside, tmp_path)
+    assert board.ticket(n).state is State.DONE
+    assert ["## The repair" in p for p in prompts] == [False, True]
+    assert "C1: wrong (a:1)" in prompts[1]
+    assert "AC1: pass, test_one" in prompts[1]

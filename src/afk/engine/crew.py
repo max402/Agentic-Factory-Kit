@@ -53,6 +53,8 @@ class Done:
     agent: Candidate
     reply: Reply
     logs: Path
+    seconds: float = 0
+    prompt: int = 0  # characters that afk gave it; what it read by itself comes on top
 
 
 @dataclass
@@ -128,7 +130,10 @@ class Crew:
         logs = task.logs or self.state / "runs" / name
         folder, writes = task.folder.resolve(), task.role in COMMANDS
         private = (*self.machine.private(), str(self.state), str(machine_file(self.env).parent))
-        return Job(task.prompt, agent.model, folder, logs, agent.effort, writes, private)
+        prompt = task.prompt
+        if note := self.project.notes.get(task.role):
+            prompt = f"{prompt}\n\nThe owner's rules for you in this project:\n{note}"
+        return Job(prompt, agent.model, folder, logs, agent.effort, writes, private)
 
     def _going(self, task: Task, agents: Collection[Candidate]) -> tuple[Candidate, float] | None:
         """Who does this already since before afk restarted, and the time of the start.
@@ -150,20 +155,24 @@ class Crew:
     def _go_on(self, agent: Candidate, begun: float, task: Task) -> Done:
         provider, job = self.provider(agent), self._job(agent, task)
         used_up, since = self.meter.watch(provider, agent.model), max(0.0, self.clock() - begun)
-        return self._done(agent, provider, job, go_on(tool_of(provider), job, since, used_up))
+        reply = go_on(tool_of(provider), job, since, used_up)
+        return self._done(agent, provider, job, reply, begun)
 
     def _run(self, agent: Candidate, provider: Provider, job: Job, slot: int | None) -> Done:
         used_up = self.meter.watch(provider, agent.model)
         job.logs.mkdir(parents=True, exist_ok=True)
-        about = {"agent": vars(agent), "begun": self.clock()}
+        begun = self.clock()
+        about = {"agent": vars(agent), "begun": begun}
         (job.logs / AGENT).write_text(json.dumps(about), encoding="utf-8")
         reply = run(tool_of(provider), provider, job, self.env, used_up, slot)
-        return self._done(agent, provider, job, reply)
+        return self._done(agent, provider, job, reply, begun)
 
-    def _done(self, agent: Candidate, provider: Provider, job: Job, reply: Reply) -> Done:
+    def _done(
+        self, agent: Candidate, provider: Provider, job: Job, reply: Reply, begun: float
+    ) -> Done:
         if reply.outcome is Outcome.LIMIT and not provider.url:
             self.meter.limit_met(provider, reply.resets_at)
-        return Done(agent, reply, job.logs)
+        return Done(agent, reply, job.logs, self.clock() - begun, len(job.prompt))
 
     def _gaps_of(self, provider: Provider, job: Job) -> dict[Gap, list[str]]:
         """Tried before every start, because an update of a tool can open its box."""
