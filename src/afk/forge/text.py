@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
 from afk.domain.lifecycle import FINISHED, State
@@ -167,14 +167,16 @@ class Face:
     labels: frozenset[str]  # only the ones that afk manages
 
 
-def face(ticket: Ticket, blockers: Iterable[str]) -> Face:
-    """`blockers`: how to name the tickets it waits for."""
+def face(ticket: Ticket, blockers: Iterable[str], built: Collection[str] = ()) -> Face:
+    """`blockers`: how to name the tickets it waits for. `built`: the tasks that are done."""
+    if ticket.state in {State.VERIFYING, State.DONE}:
+        built = ticket.tasks
     details = {d.title: d.text for d in ticket.details}
     criteria = [f"- **{c.id}** {c.text}{_proof_words(c.proof)}" for c in ticket.criteria]
     parts = [
         ("User Story", ticket.story),
         ("Context", details.get("Context", "")),
-        ("Tasks", _points(ticket.tasks, "- [ ] ")),
+        ("Tasks", "\n".join(f"- [{'x' if t in built else ' '}] {t}" for t in ticket.tasks)),
         ("Files to touch", _points([f"`{f}`" for f in ticket.files])),
         *((name, details.get(name, "")) for name in PUBLIC_DETAILS if name != "Context"),
         ("Acceptance Criteria", "\n".join(criteria)),

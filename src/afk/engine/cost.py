@@ -64,7 +64,7 @@ class Built:
     """The finished tickets that one agent began to build, with all that was done for them."""
 
     tickets: int = 0
-    at_once: int = 0  # of them, built in one run and never repaired
+    at_once: int = 0  # of them, never repaired
     all: Sum = field(default_factory=Sum)
     judged: Sum = field(default_factory=Sum)  # reviews and the architect, a part of `all`
 
@@ -127,7 +127,7 @@ def cost_of(board: Board, since: str = "") -> Cost:
         role = Role(str(e.detail["role"]))
         kind = KINDS[role]
         if kind == "building":
-            kind = "repairing" if e.ticket in built else kind
+            kind = "repairing" if e.detail.get("repair", e.ticket in built) else kind
             if e.what == RAN:
                 built.add(e.ticket)
         if e.what == WASTED:
@@ -157,7 +157,7 @@ def _by_builder(
             continue
         built = out.builders.setdefault(writing[0].who, Built())
         built.tickets += 1
-        built.at_once += len(writing) == 1
+        built.at_once += not any(e.detail.get("repair", i > 0) for i, e in enumerate(writing))
         for e in entries:
             built.all.add(e.detail, plans.get(e.number, {}))
             if e.detail["role"] in {Role.REVIEWER.value, Role.ARCHITECT.value}:
@@ -243,13 +243,13 @@ use yourself at the same time counts too."""
 def _builders(cost: Cost) -> list[str]:
     if not cost.builders:
         return []
-    head = f"{'':<20}{'tickets':>8}{'price':>9}{'judging':>9}{'runs':>6}{'at once':>9}"
+    head = f"{'':<20}{'tickets':>8}{'price':>9}{'judging':>9}{'runs':>6}{'unrepaired':>12}"
     lines = ["For each finished ticket, by who built it first:", head]
     for who, b in sorted(cost.builders.items(), key=lambda x: -x[1].tickets):
         lines.append(
             f"{who:<20}{b.tickets:>8}{_dollars(b.all, b.tickets):>9}"
             f"{_dollars(b.judged, b.tickets):>9}{b.all.runs / b.tickets:>6.1f}"
-            f"{f'{100 * b.at_once // b.tickets} %':>9}"
+            f"{f'{100 * b.at_once // b.tickets} %':>12}"
         )
         lines += [
             f"  {plan} limit: {points / b.tickets:.1f} %"

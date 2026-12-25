@@ -111,6 +111,7 @@ class TicketScreen:
     proofs: Mapping[str, str]  # criterion -> what was said about it last
     events: list[Entry]
     tokens: int
+    built: tuple[str, ...]  # its tasks that are done
 
 
 @dataclass
@@ -304,6 +305,7 @@ def ticket(board: Board, around: Around, number: int) -> TicketScreen:
         _proofs(events),
         events,
         sum(_tokens(e) for e in events if e.what in RUNS),
+        this.tasks if this.state is State.DONE else board.built(number),
     )
 
 

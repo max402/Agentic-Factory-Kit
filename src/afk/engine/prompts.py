@@ -1,7 +1,8 @@
 """What the agents are told. Short, because every agent also gets the ticket."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 
+from afk.domain.tasks import MOST_TASKS
 from afk.domain.tickets import Ticket
 
 _RULES = """Rules:
@@ -145,6 +146,37 @@ keep the change as small as the ticket allows, and follow the style that is ther
 {_UNDO}
 
 {WRITE_ANSWER}"""
+
+
+def tasks(now: Sequence[str], built: Sequence[str], later: Sequence[str]) -> str:
+    """For a ticket that is built task by task. It ends the prompt, because it counts most."""
+    parts = ["\n\n## Your part of the ticket\n\nThe ticket is built task by task."]
+    if built:
+        parts.append(f"These are in the code already:\n{_points(built)}")
+    parts.append(f"Build this now, and only this:\n{_points(now)}")
+    if later:
+        parts.append(
+            f"Somebody else builds these later, so leave them out:\n{_points(later)}\n"
+            "Nothing that worked before may be broken when you end, and all tests have to pass. The"
+            " next one sees only the ticket and the code: what they have to know belongs there."
+        )
+    return "\n\n".join(parts)
+
+
+def half_built(built: Sequence[str], later: Sequence[str]) -> str:
+    return f"""
+
+## How far the ticket is
+
+It is built task by task. Repair only what these have brought:
+{_points(built)}
+
+These are not built yet, and somebody else will do it:
+{_points(later)}"""
+
+
+def _points(texts: Iterable[str]) -> str:
+    return "\n".join(f"- {t}" for t in texts)
 
 
 def repair(ticket: str, why: str, findings: Iterable[str], output: str, *, conflict: bool) -> str:
@@ -300,15 +332,10 @@ End your answer with this JSON object:
  "can_be_undone": "yes" | "no" | "unsure"}}"""
 
 
-_SMALL = """
-First count the things in the wish that somebody could use without the others. Up to three belong
-into one ticket. With more, or if it is more than "M" or needs more than 7 criteria, split it. A"""
-# A strong developer builds a feature in one go. Every further ticket would cost another start,
-# another review and another merge.
 _WHOLE = """
-A whole feature is one ticket here, also if it goes across all parts of the product. Split only if
-it is more than "L" or needs more than 7 criteria, or if parts have nothing to do with each
-other. A"""
+A whole feature is one ticket, also if it goes across all parts of the product. The owner wants to
+see few tickets, and every further one costs another review and another merge. Split only if it is
+more than "L" or needs more than 12 criteria, or if parts have nothing to do with each other. A"""
 SPLIT = """
 criterion is one behaviour with its examples; several packed into one is the same as too many.
 Tickets cost time, so make few parts, 8 at most, with two or three such things in each. Each part
@@ -333,10 +360,7 @@ def shape(
     levels: int,
     *,
     may_split: bool,
-    whole: bool = False,
 ) -> str:
-    """`whole`: a developer is there who builds whole features."""
-    largest = ',\n  "L" for one whole feature of several days' if whole else ""
     qa = ""
     if profiles:
         listed = "".join(f'\n  - "{name}": {what}' for name, what in profiles.items())
@@ -353,15 +377,27 @@ of them, and usually for none: only if the owner would probably want to be asked
 choice gives a different product or is hard to change later. Wording, formats, names and rare cases
 never matter. Settle technical details in the criteria without listing them. Choose nothing where
 the owner has spoken.
-{again}{(_WHOLE if whole else _SMALL) + SPLIT if may_split else ""}
+{again}{_WHOLE + SPLIT if may_split else ""}
 - `story`: who wants what, and why.
-- `criteria`: 1 to 7, each one concrete with example values, never "every input". Each has a proof:
+- `criteria`: 1 to 7, for "L" up to 12, each one concrete with example values, never "every
+  input". Each has a proof:
   "ci" with the name of the test that will show it, or "diff" for texts that only have to be
   there.{qa}
-- `size`: "XS" for minutes, "S" for an hour, "M" for a day of a person{largest}. Never
-  more: then take the first useful part.
-- `level`: 1 for plain work{' up to "S"' if whole else ""}, 2 for work across parts, 3 for hard
-  problems{' and all of "L"' if whole else ""}. The team can build up to level {levels}.
+- `size`: "XS" for minutes, "S" for up to four hours of a person, "M" for a day or two,
+  "L" for one whole feature of several days. Never more: then take the first useful part.
+- `tasks`: for "XS" and "S" the points to do. For "M" and "L" the 2 to {MOST_TASKS} tasks that are
+  built one after the other, each by a developer in a new session who knows only this ticket and the
+  code. So each one says in one or two sentences what to build, where, and on what of the earlier
+  ones it rests. Make each about four hours of work for a person, or more if it belongs together.
+  Never cut it smaller to make it easier: two that together take four hours are one, and only what
+  is left over may be smaller. It brings its own tests and leaves everything working, so what others
+  need comes first. No task only for tests or for looking things up. Each criterion is met after
+  the last one.
+- `level`: how hard the hardest task is, not how big or important the ticket is. 1 for most: the
+  task says what to do, and it is plain work in a few files, also with rules and rare cases that the
+  criteria spell out. 2 if one task has to change several parts of the product together. 3 for hard
+  problems, such as many things at the same time or a cause nobody knows. The team can build up to
+  level {levels}.
 - `lane`: "fast" for a small and clear change, "standard" for most, "careful" for logins, money,
   data, security or something that cannot be undone.
 - `files`: those that will probably change, tests included.

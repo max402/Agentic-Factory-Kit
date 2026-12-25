@@ -5,7 +5,7 @@ import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from afk.config.machine import Machine, Provider, machine_file, state_folder
@@ -32,6 +32,7 @@ from afk.providers.tool import (
 )
 
 WRITES = {Role.DEV, Role.SENIOR_DEV}
+MOST_SUMMARIES = 3  # of one conversation, before somebody else goes on with the work
 COMMANDS = WRITES | {Role.QA}  # may run programs in the checkout; all others only read
 
 
@@ -51,6 +52,8 @@ class Task:
     level: int = 1
     authors: tuple[Candidate, ...] = ()  # for a review: who wrote the change
     logs: Path | None = None  # a new folder for this run
+    # What only the agent that gets it has to know. It stands after the prompt.
+    more: Callable[[Candidate], str] = lambda _: ""
 
 
 @dataclass(frozen=True)
@@ -138,10 +141,11 @@ class Crew:
         logs = task.logs or self.state / "runs" / name
         folder, writes = task.folder.resolve(), task.role in COMMANDS
         private = (*self.machine.private(), str(self.state), str(machine_file(self.env).parent))
-        prompt = task.prompt
+        prompt = task.prompt + task.more(agent)
         if note := self.project.notes.get(task.role):
             prompt = f"{prompt}\n\nThe owner's rules for you in this project:\n{note}"
-        return Job(prompt, agent.model, folder, logs, agent.effort, writes, private)
+        job = Job(prompt, agent.model, folder, logs, agent.effort, writes, private)
+        return replace(job, summaries=MOST_SUMMARIES) if task.role in WRITES else job
 
     def _going(self, task: Task, agents: Collection[Candidate]) -> tuple[Candidate, float] | None:
         """Who does this already since before afk restarted, and the time of the start.

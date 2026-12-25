@@ -62,6 +62,9 @@ class Job:
     private: tuple[str, ...] = ()  # places closed to it besides the usual ones
     total: float = 2 * 3600  # seconds
     silent: float = 35 * 60  # without any output; a local model may think for half an hour
+    # After so many summaries of its conversation it is stopped: it has lost too much by then, and
+    # a new session goes on better with what is in the files. 0: never
+    summaries: int = 0
 
 
 @dataclass(frozen=True)
@@ -119,6 +122,9 @@ class Tool(Protocol):
 
     def pays(self, event: Event) -> bool:
         """The line says that the plan is used up and the run goes on for money."""
+
+    def shortens(self, event: Event) -> bool:
+        """The line says that the conversation got too long and was summed up."""
 
     def usage(self, env: Mapping[str, str], now: float) -> list[Window]:
         """What is used of the plan. Costs nothing. ToolError when it cannot be read."""
@@ -335,6 +341,7 @@ def _wait(
     """Why it took too long, and why the plan is used up. Both empty: it ended by itself."""
     heard = asked = time.monotonic()
     start, size, files = heard - since, 0, _output(job)
+    summed = 0
     with files[0].open("rb") as events:
         rest = b""
         while True:
@@ -348,8 +355,12 @@ def _wait(
             if (grown := sum(f.stat().st_size for f in files)) != size:
                 size, heard = grown, now
                 *lines, rest = (rest + events.read()).split(b"\n")
-                if any(tool.pays(e) for e in _parsed(b"\n".join(lines).decode("utf-8", "replace"))):
+                new = _parsed(b"\n".join(lines).decode("utf-8", "replace"))
+                if any(tool.pays(e) for e in new):
                     return "", FOR_MONEY
+                summed += sum(tool.shortens(e) for e in new)
+                if job.summaries and summed >= job.summaries:
+                    return f"stopped: its conversation had to be summed up {summed} times", ""
             if now - asked > WATCH:
                 asked = now
                 if spent := used_up():

@@ -73,6 +73,9 @@ class Codex:
     def pays(self, event: Event) -> bool:  # noqa: ARG002
         return False  # it does not say so
 
+    def shortens(self, event: Event) -> bool:  # noqa: ARG002
+        return False  # it does not say so
+
     def usage(self, env: Mapping[str, str], now: float) -> list[Window]:  # noqa: ARG002
         got = self._call(env, "account/rateLimits/read")
         limits = (got.get("rateLimitsByLimitId") or {}).get("codex") or got.get("rateLimits") or {}

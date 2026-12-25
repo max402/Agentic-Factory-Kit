@@ -378,8 +378,8 @@ def test_a_ticket_that_is_too_big_becomes_several(board: Board, tmp_path: Path) 
     assert outside.merges == [one.number, two.number, waits]
     assert (board.ticket(big).kind, board.ticket(big).state) == (Kind.EPIC, State.DONE)
     assert (two.blocked_by, two.priority) == (frozenset({one.number}), Priority.P2)
-    assert "First count the things" in prompts[0]
-    assert "First count the things" not in prompts[1]
+    assert "A whole feature is one ticket" in prompts[0]
+    assert "A whole feature is one ticket" not in prompts[1]
     assert "A shop" in prompts[1]
     assert collect(board, 0).split == [(big, "A shop", [one.number, two.number], "two weeks")]
     assert collect(board, 0).milestones == []  # it has ended
@@ -587,12 +587,9 @@ def test_a_second_review_gets_only_the_repair(board: Board, tmp_path: Path) -> N
     assert "AC1: pass, test_one" in prompts[1]
 
 
-def test_a_strong_developer_gets_whole_features() -> None:
-    parts, whole = (
-        prompts.shape("T", "", {}, 3, may_split=True, whole=strong) for strong in (False, True)
-    )
-    assert "Up to three belong" in parts
-    assert '"L"' not in parts
+def test_a_whole_feature_is_one_ticket() -> None:
+    whole = prompts.shape("T", "", {}, 3, may_split=True)
     assert "A whole feature is one ticket" in whole
     assert '"L" for one whole feature' in whole
-    assert "A whole feature" not in prompts.shape("T", "", {}, 3, may_split=False, whole=True)
+    assert "about four hours of work" in whole
+    assert "A whole feature is" not in prompts.shape("T", "", {}, 3, may_split=False)

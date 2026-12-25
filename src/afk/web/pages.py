@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 from afk.board.store import Decision, Entry
 from afk.domain.lifecycle import State
 from afk.domain.milestones import Progress
+from afk.domain.tasks import in_turn
 from afk.domain.tickets import Kind, Lane, Ticket
 from afk.engine.around import Around, Plan
 from afk.engine.screens import (
@@ -568,6 +569,15 @@ def ticket(around: Around, s: TicketScreen) -> list[Part]:
         _now(around, s),
         _section("Its parts", el("ul", *(_part(around, p) for p in s.parts), class_="list"))
         if s.parts
+        else None,
+        _section(
+            f"Steps, {sum(x in s.built for x in t.tasks)} of {len(t.tasks)} done",
+            _rows(
+                (linked(x, key), el("span", "Done" if x in s.built else "Open", class_="quiet"))
+                for x in t.tasks
+            ),
+        )
+        if in_turn(t)
         else None,
         _section(
             "What must be true at the end",

@@ -11,7 +11,7 @@ ALLOWED = {
     "shaping": {"ready"} | EXITS,
     "ready": {"building", "shaping"} | EXITS,
     "building": {"checking", "ready"} | EXITS,
-    "checking": {"reviewing", "repairing", "merging"} | EXITS,
+    "checking": {"building", "reviewing", "repairing", "merging"} | EXITS,
     "reviewing": {"checking", "repairing", "merging"} | EXITS,
     "repairing": {"checking"} | EXITS,
     "merging": {"verifying", "checking", "reviewing", "repairing"} | EXITS,

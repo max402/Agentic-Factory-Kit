@@ -65,6 +65,7 @@ RULES: dict[State, Rule] = {
     State.CHECKING: _rule(
         "CI and QA profiles run on the newest commit",
         Role.SCRIPT,
+        State.BUILDING,  # the next task of a big ticket
         State.REVIEWING,
         State.REPAIRING,
         State.MERGING,

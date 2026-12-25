@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from afk.domain.lifecycle import State
@@ -121,6 +123,14 @@ TICKET = Ticket(
     details=(Detail("Context", "Part of the shop."), Detail("Comments", "Not for everybody.")),
     waiting="for the owner",
 )
+
+
+def test_a_task_that_is_built_is_ticked() -> None:
+    ticket = replace(TICKET, tasks=("Read it", "Show it"), state=State.BUILDING)
+    assert "- [x] Read it\n- [ ] Show it" in face(ticket, (), ["Read it"]).body
+    done = face(replace(ticket, state=State.DONE), ())
+    assert "- [x] Read it\n- [x] Show it" in done.body
+    assert parse(done.body).fields["tasks"] == ticket.tasks
 
 
 def test_the_public_face() -> None:

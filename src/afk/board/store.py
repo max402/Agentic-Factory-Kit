@@ -18,7 +18,7 @@ from typing import Any
 
 from afk.board.form import FIXED, LINKS, from_data, to_data
 from afk.board.history import event_from_data, event_to_data
-from afk.domain.history import Event
+from afk.domain.history import Event, add_up
 from afk.domain.lifecycle import FINISHED, State, move
 from afk.domain.priority import waits_for
 from afk.domain.proofs import required_profiles
@@ -344,6 +344,10 @@ class Board:
     def history(self, number: int) -> list[Event]:
         found = (e.detail for e in self.events(number) if e.what == HISTORY)
         return [event_from_data(d["event"]) for d in found if isinstance(d["event"], dict)]
+
+    def built(self, number: int) -> tuple[str, ...]:
+        """The tasks of the ticket that are done."""
+        return add_up(self.history(number)).tasks
 
     def steps(self) -> dict[int, OpenStep]:
         rows = self._db.execute("SELECT ticket, action, logs, tries, not_before, why FROM step")

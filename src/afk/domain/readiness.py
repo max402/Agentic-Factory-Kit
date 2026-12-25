@@ -8,6 +8,7 @@ from afk.domain.proofs import proof_problems, says_after_merge
 from afk.domain.tickets import Kind, Method, Size, Ticket
 
 MAX_CRITERIA = 7
+MAX_CRITERIA_OF_A_FEATURE = 12  # of size L
 _SHORTEST_STORY = 20
 
 # A whole class of inputs that no change can ever be shown to meet, so every review finds one more.
@@ -64,8 +65,9 @@ def readiness_problems(
 
 
 def _criteria_problems(ticket: Ticket, profiles: Collection[str]) -> list[str]:
-    if not 1 <= len(ticket.criteria) <= MAX_CRITERIA:
-        return [f"has {len(ticket.criteria)} acceptance criteria, needs 1 to {MAX_CRITERIA}"]
+    most = MAX_CRITERIA_OF_A_FEATURE if ticket.size is Size.L else MAX_CRITERIA
+    if not 1 <= len(ticket.criteria) <= most:
+        return [f"has {len(ticket.criteria)} acceptance criteria, needs 1 to {most}"]
     out = proof_problems(ticket.criteria, profiles)
     ids = [c.id for c in ticket.criteria]
     out += [f"{i}: the number is used twice" for i in dict.fromkeys(ids) if ids.count(i) > 1]

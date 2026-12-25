@@ -113,7 +113,7 @@ When the checks of the base branch itself fail, afk makes a bug ticket for it wi
 
 **What waits for you.** afk decides by itself and reports it. Only what cannot be undone waits: a merge that may lose data, release, deploy, or change access or guards, and one that an agent has doubts about. A yes counts for that one change.
 
-**Big wishes.** What is too big for one ticket is split into parts, 8 at most. The parts are worked out and built one by one.
+**Big wishes.** A whole feature is one ticket, with its tasks as checkboxes. A task is about four hours of work for a person. A small agent builds one task in each session, a strong one (level 3) all that are left. After each task the project's own checks run and afk commits. CI, QA and the review come once, for the whole feature. An agent whose conversation had to be summed up 3 times is stopped, and a stronger one goes on with its files. Only what is too big even for that is split into parts, 8 at most.
 
 **After the merge.** What can be seen only then is checked by a CI job or by QA. If it is not met, afk writes a bug and works on it.
 

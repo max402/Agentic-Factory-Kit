@@ -62,6 +62,7 @@ class World:
     answers: int = 0
     waits: int = 0
     risk: str = ""
+    tasks: int = 0
     done: Counter[Action] = field(default_factory=Counter)
 
     def situation(self) -> Situation:
@@ -71,6 +72,7 @@ class World:
             add_up(self.history),
             self.ci,
             self.profiles,
+            tasks_left=self.tasks - len(add_up(self.history).tasks),
             cannot_undo=self.risk,
             auto_merge=self.auto_merge,
             architect_on_standard=self.architect,
@@ -98,9 +100,16 @@ class World:
         self.state = after_work(self.state, new_commit=bool(pushed))
 
     def on_build(self, _: Step) -> None:
-        self.work(Worked, pushed=self.chance(True, True, False))
+        before, pushed = add_up(self.history), self.chance(True, True, False)
+        assert not before.passes
+        left = [str(i) for i in range(self.tasks) if str(i) not in before.tasks]
+        some = tuple(left[: 1 if self.chance(True, False) else None]) if pushed else ()
+        self.work(lambda c: Worked(c, building=True, tasks=some), pushed=pushed)
+        if before.commit and self.state is State.READY:
+            self.state = State.CHECKING  # the commit of the earlier tasks is still there
 
-    on_repair = on_build
+    def on_repair(self, _: Step) -> None:
+        self.work(Worked, pushed=self.chance(True, True, False))
 
     def on_senior_attempt(self, _: Step) -> None:
         self.history.append(SeniorMoved(Senior.RUNNING))
@@ -216,16 +225,18 @@ class World:
     auto_merge=st.sampled_from([AUTO_MERGE, frozenset({Lane.FAST}), frozenset[Lane]()]),
     architect=st.booleans(),
     risk=st.sampled_from(["", "it drops a table"]),
+    tasks=st.sampled_from([0, 0, 2, 5]),
 )
-def test_every_ticket_comes_to_an_end_within_its_limits(
+def test_every_ticket_comes_to_an_end_within_its_limits(  # noqa: PLR0917
     lane: Lane,
     data: st.DataObject,
     profiles: tuple[str, ...],
     auto_merge: frozenset[Lane],
     architect: bool,
     risk: str,
+    tasks: int,
 ) -> None:
-    world = World(data.draw, lane, profiles, auto_merge, architect, risk=risk)
+    world = World(data.draw, lane, profiles, auto_merge, architect, risk=risk, tasks=tasks)
     for _ in range(ENOUGH):
         step = next_step(world.situation())
         if step.action is Action.NOTHING:
@@ -244,5 +255,6 @@ def test_every_ticket_comes_to_an_end_within_its_limits(
             assert not world.done[Action.SENIOR_ATTEMPT]
         if world.lane is Lane.FAST:
             # Sent back by the owner, a ticket gets that repair and then its own one again.
-            assert world.done[Action.REPAIR] <= 1 + 2 * (world.answers + world.done[Action.DECIDE])
+            answered = world.answers + world.done[Action.DECIDE]
+            assert world.done[Action.REPAIR] <= 1 + tasks + 2 * answered
     assert world.state in FINISHED | {State.PARKED}

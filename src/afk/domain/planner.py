@@ -87,6 +87,7 @@ class Situation:
     qa_profiles: tuple[str, ...] = ()  # required by the ticket
     open_blockers: tuple[int, ...] = ()
     open_question: str = ""
+    tasks_left: int = 0  # of a ticket that is built task by task
     # What makes the merge impossible to undo, see `undo`. Then the owner decides about it.
     cannot_undo: str = ""
     # From the project's configuration.
@@ -123,6 +124,7 @@ def next_step(s: Situation) -> Step:
         _ci,
         _accepted,
         _before_the_first_review,
+        _next_task,
         _qa,
         _holds,
         _after_approval,
@@ -232,8 +234,19 @@ def _before_the_first_review(s: Situation) -> Step | None:
         return Step(
             Action.REPAIR, f"CI is red before the review ({n} of {MAX_REPAIRS_BEFORE_REVIEW})"
         )
+    if s.tasks_left:  # a review would find only that the rest is missing
+        return _senior(s, "CI is still red after two repairs of one task")
     # The senior is not spent on a failure that nobody has looked at.
     return Step(Action.REVIEW, "CI is still red after two repairs; the review finds out why")
+
+
+def _next_task(s: Situation) -> Step | None:
+    """All tasks are built and checked one by one before the ticket is reviewed as a whole."""
+    if not s.tasks_left or s.record.passes or s.record.hold:
+        return None
+    if s.record.empty_builds >= MAX_EMPTY_BUILDS:
+        return _stuck(s, f"{s.record.empty_builds} tries at the next task came to nothing")
+    return Step(Action.BUILD, f"the next task, {s.tasks_left} left")
 
 
 def _qa(s: Situation) -> Step | None:

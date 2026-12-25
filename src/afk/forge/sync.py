@@ -235,7 +235,10 @@ def _agree(board: Board, issues: Mapping[int, Issue]) -> None:
     names = {n: m.issue for n, m in now.items()} | {n: i.number for n, i in issues.items()}
     for number, issue in issues.items():
         mirror = Mirror(
-            number, issue.number, face_hash(shown(tickets[number], tickets, names)), seen(issue)
+            number,
+            issue.number,
+            face_hash(shown(board, tickets[number], tickets, names)),
+            seen(issue),
         )
         if now.get(number) != mirror:
             board.agree(mirror)
@@ -300,7 +303,7 @@ def plan_mirror(board: Board, issues: Sequence[Issue], key: str = "") -> MirrorP
             plan.known.append(mirrors[number])
     names = {n: m.issue for n, m in mirrors.items()}
     for number, ticket in tickets.items():
-        new = shown(ticket, tickets, names)
+        new = shown(board, ticket, tickets, names)
         mirror = mirrors.get(number)
         if mirror is None:
             # A raw wish is not shown before it is a ticket.
@@ -349,10 +352,13 @@ def _sending(
     return Sending(ticket, issue, parts, new, "\n".join(diff), tuple(private_parts(new)))
 
 
-def shown(ticket: Ticket, tickets: Mapping[int, Ticket], issues: Mapping[int, int]) -> Face:
+def shown(
+    board: Board, ticket: Ticket, tickets: Mapping[int, Ticket], issues: Mapping[int, int]
+) -> Face:
     return face(
         ticket,
         [f"#{issues[b]}" if b in issues else tickets[b].title for b in sorted(ticket.blocked_by)],
+        board.built(ticket.number) if ticket.tasks else (),
     )
 
 

@@ -369,3 +369,14 @@ def test_only_one_tool_can_use_a_model_server(tmp_path: Path, env: dict[str, str
     with pytest.raises(ToolError, match="unknown tool"):
         tool_of(Provider("attic", "attic"))
     assert not list(tmp_path.glob("l/*"))
+
+
+def test_a_run_that_forgets_too_much_is_stopped(tmp_path: Path, env: dict[str, str]) -> None:
+    line = {"type": "system", "subtype": "compact_boundary", "compact_metadata": {}}
+    install(tmp_path / "bin", "claude", {"first": [line] * 3, "sleep": 30})
+    plan = Provider("claude", "claude")
+    got = run(TOOLS["claude"], plan, a_job(tmp_path, summaries=3), env)
+    assert (got.outcome, got.error) == (
+        Outcome.TIMEOUT, "stopped: its conversation had to be summed up 3 times",
+    )  # fmt: skip
+    assert len(got.shortened) == 3

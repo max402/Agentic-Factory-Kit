@@ -118,7 +118,7 @@ class Claude:
         # A message comes in several lines, each with the usage of its whole request.
         messages = [e.get("message") or {} for e in events if e.get("type") == "assistant"]
         requests = {m.get("id"): m.get("usage") or {} for m in messages}
-        sums = [e.get("compact_metadata") or {} for e in events if e.get("subtype") == SHORTENED]
+        sums = [e.get("compact_metadata") or {} for e in events if self.shortens(e)]
         return replace(
             self._ending(events, list(requests.values())),
             each=tuple(map(_request, requests.values())),
@@ -158,6 +158,9 @@ class Claude:
     def pays(self, event: Event) -> bool:
         info = event.get("rate_limit_info") if event.get("type") == LIMIT_EVENT else None
         return bool((info or {}).get("isUsingOverage"))
+
+    def shortens(self, event: Event) -> bool:
+        return event.get("subtype") == SHORTENED
 
     def usage(self, env: Mapping[str, str], now: float) -> list[Window]:
         # Answered by the tool itself, without a model.

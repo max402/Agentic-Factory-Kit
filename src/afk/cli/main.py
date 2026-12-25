@@ -155,6 +155,7 @@ def _ticket_show(desk: Desk) -> None:
     links += [("Part of", [ticket.part_of] if ticket.part_of else [])]
     links += [("Found while working on", [t] if (t := ticket.discovered_from) else [])]
     lines += [f"{what} {', '.join(map(desk.name, ns))}" for what, ns in links if ns]
+    built = ticket.tasks if ticket.state is State.DONE else desk.board.built(number)
     proofs = [f"{c.proof.method.value} {c.proof.name}" if c.proof else "" for c in ticket.criteria]
     criteria = [
         f"{c.id} {c.text}" + (f" [{p.strip()}]" if p else "")
@@ -162,7 +163,7 @@ def _ticket_show(desk: Desk) -> None:
     ]
     for title, text in [
         ("Story", ticket.story),
-        ("Tasks", _list(ticket.tasks)),
+        ("Tasks", _list([f"[{'x' if t in built else ' '}] {t}" for t in ticket.tasks])),
         ("Criteria", _list(criteria)),
         ("Out of scope", _list(ticket.out_of_scope)),
         ("Files", _list(ticket.files)),

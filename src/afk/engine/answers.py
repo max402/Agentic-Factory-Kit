@@ -8,6 +8,7 @@ from typing import Any
 
 from afk.domain.history import Grant, QaResult
 from afk.domain.review import Answer, Cause, Disposition, Status
+from afk.domain.tasks import MOST_TASKS
 from afk.domain.tickets import Criterion, Method, Proof
 from afk.domain.undo import Undo
 
@@ -264,6 +265,8 @@ def read_shape(text: str, criteria: Sequence[str] = (), *, may_split: bool = Tru
         )
     except (KeyError, TypeError, AttributeError) as error:
         raise BadAnswerError(f"a decision does not have the form: {error!r}") from error
+    if isinstance(tasks := data["tasks"], list) and len(tasks) > MOST_TASKS:
+        raise BadAnswerError(f"{len(tasks)} tasks are too many, {MOST_TASKS} at most")
     left_over = data.get("left_over") or []
     if not isinstance(left_over, list):
         raise BadAnswerError("`left_over` must be a list")

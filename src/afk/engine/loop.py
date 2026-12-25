@@ -63,6 +63,7 @@ from afk.domain.review import (
 )
 from afk.domain.review import answer_problems as problems_of
 from afk.domain.staffing import Candidate, for_level, independent
+from afk.domain.tasks import left, share
 from afk.domain.tickets import Criterion, Kind, Lane, Method, Ticket
 from afk.domain.undo import Act, Place, Undo, why_not, why_not_merge
 from afk.engine import answers, prompts
@@ -107,7 +108,6 @@ CHOICES = {
     "drop": "drop the ticket",
     "split": "smaller tickets take its place",
 }
-WHOLE_FROM = 3  # the level of a Dev who gets whole features instead of parts
 MOST_TRIES = 3  # in a row that came to nothing
 LAST_TRY = 6  # then the ticket is put aside, whatever the step was
 LEFT_OVER = "left-over.patch"
@@ -160,6 +160,12 @@ class Conflict(RuntimeError):
 
 class Later(RuntimeError):
     """Nothing is wrong, the answer is only not there yet."""
+
+
+def _closeness(action: Action, ticket: Ticket) -> int:
+    if action is Action.BUILD and ticket.state is not State.READY:
+        action = Action.REPAIR  # a feature that is begun goes before a new one
+    return CLOSENESS.index(action) if action in CLOSENESS else -1
 
 
 @dataclass
@@ -303,7 +309,7 @@ class Loop:
         found.sort(
             key=lambda f: (
                 settled[f[0].number].priority,
-                CLOSENESS.index(f[1].action) if f[1].action in CLOSENESS else -1,
+                _closeness(f[1].action, settled[f[0].number]),
                 queue_key(settled[f[0].number]),
             )
         )
@@ -440,7 +446,10 @@ class Loop:
         events = self.board.events(ticket.number)
         record = add_up(self.board.history(ticket.number))
         last = _last(events, CHECKED)
-        fresh = last if last and last["commit"] == record.commit else None
+        tasks_left = len(left(ticket, record.tasks))
+        # Between two tasks CI is left out, but not before the review.
+        enough = last and (tasks_left or not last.get("between"))
+        fresh = last if last and enough and last["commit"] == record.commit else None
         ci = Ci(str(fresh["ci"])) if fresh else Ci.PENDING if self.has_checks else Ci.NONE
         # Every answer counts: a later review may see only the repair.
         said = [Undo(str(e.detail["undo"])) for e in events if "undo" in e.detail]
@@ -453,6 +462,7 @@ class Loop:
             required_profiles(ticket.criteria),
             tuple(open_blockers(ticket, tickets)),
             "; ".join(ticket.open_questions),
+            tasks_left,
             cannot_undo=risk or why_not_merge({}, said),
             auto_merge=self.project.auto_merge,
             architect_on_standard=self.project.architect_on_standard,
@@ -652,7 +662,8 @@ class Loop:
             self.board.end_step(number)
             if senior:
                 self.board.happened(number, WHO, SeniorMoved(Senior.RUNNING))
-            event = SeniorMoved(Senior.UNABLE) if senior else Worked()
+            building = action is Action.BUILD
+            event = SeniorMoved(Senior.UNABLE) if senior else Worked(building=building)
             self.board.happened(number, WHO, event, why)
             self._after_work(number, new_commit=False)
 
@@ -754,14 +765,16 @@ class Loop:
         before, self._turn = self._turn, Signal()
         return before, self._turn
 
-    def _note_run(self, number: int, role: Role, done: Done, undo: Undo | None = None) -> None:
+    def _note_run(
+        self, number: int, role: Role, done: Done, undo: Undo | None = None, **more: object
+    ) -> None:
         self._spent.pop(str(done.logs), None)
         propose(self.board, number, done.agent.name, done.reply.text)
         detail = used(role, done)
         said = answers.for_the_owner(done.reply.text)
         if undo:
             said["undo"] = undo.value
-        self.board.note(number, done.agent.name, RAN, "", detail | said)
+        self.board.note(number, done.agent.name, RAN, "", detail | said | more)
 
     def _background(self, ticket: Ticket) -> str:
         """What is not in the ticket: pages of the wiki and the lessons of others."""
@@ -771,21 +784,53 @@ class Loop:
             found = [(p.path.name, p.text) for p in pages_for(folder, ticket)]
         return prompts.wiki(found) + prompts.lessons(lessons_for(self.board, ticket))
 
+    def _writer(self, ticket: Ticket, step: Step, *, failed: bool) -> tuple[Role, int]:
+        """Who writes the code, and the level to ask for."""
+        senior = step.action is Action.SENIOR_ATTEMPT
+        devs, seniors = (self.project.roles.get(r, ()) for r in (Role.DEV, Role.SENIOR_DEV))
+        strongest = max((c.level for c in (seniors if senior else devs)), default=1)
+        level = max(ticket.level or 1, strongest if failed else 1)
+        if not senior:
+            senior, level = for_level(devs, seniors, level)
+        return Role.SENIOR_DEV if senior else Role.DEV, level
+
+    @staticmethod
+    def _tasks_of(
+        ticket: Ticket, step: Step, s: Situation
+    ) -> tuple[Callable[[Candidate], str], Callable[[str, Done | None], tuple[str, ...]]]:
+        """What an agent hears about the ticket's tasks, and which are done when it has ended."""
+        built, waiting = s.record.tasks, left(ticket, s.record.tasks)
+        building = step.action is Action.BUILD
+
+        def more(agent: Candidate) -> str:
+            if not waiting:
+                return ""
+            if not building:
+                return prompts.half_built(built, waiting)
+            now = share(waiting, agent.level)
+            return prompts.tasks(now, built, waiting[len(now) :])
+
+        def mine(commit: str, done: Done | None) -> tuple[str, ...]:
+            # The second one who finds nothing to do is believed; the review sees the whole.
+            believed = s.record.commit and s.record.empty_builds
+            if not building or not (commit or believed):
+                return ()
+            # Without `done` afk died in between, and nobody knows how much it was: one at least.
+            return share(waiting, done.agent.level if done else 1)
+
+        return more, mine
+
     def _write(self, ticket: Ticket, step: Step, s: Situation, logs: Path, tries: int) -> Work:
         n, text = ticket.number, prompts.ticket_text(ticket, self.name(ticket.number))
         text += self._earlier(ticket)
         text += self._background(ticket)
-        senior = step.action is Action.SENIOR_ATTEMPT
-        devs, seniors = (self.project.roles.get(r, ()) for r in (Role.DEV, Role.SENIOR_DEV))
-        strongest = max((c.level for c in (seniors if senior else devs)), default=1)
-        level = max(ticket.level or 1, strongest if tries else 1)  # after a failure a stronger one
-        if not senior:
-            senior, level = for_level(devs, seniors, level)
-        role = Role.SENIOR_DEV if senior else Role.DEV
+        # After a failure a stronger one.
+        role, level = self._writer(ticket, step, failed=bool(tries or s.record.empty_builds))
         events = self.board.events(n)
         words = self._words(events, "")
         findings, output = _to_settle(events), _failed_output(events, s.record.commit)
         turn = self._next_turn()
+        more, mine = self._tasks_of(ticket, step, s)
 
         def work() -> Apply:
             going = goes_on(logs)  # then the checkout belongs to the agent
@@ -795,7 +840,7 @@ class Loop:
                 if head != s.record.commit and self.work.started(n) and not going:
                     # afk died after the commit and before it was written down.
                     turn[1].set()
-                    return lambda: self._worked(n, step, head, None)
+                    return lambda: self._worked(n, step, head, None, mine(head, None))
                 left_over = self.work.dirty(n)
                 if not left_over and not self.work.started(n) and not going:
                     self.work.bring_up_to_date(n)  # the checkout may be from the shaping
@@ -811,33 +856,38 @@ class Loop:
             except BaseException:
                 turn[1].set()
                 raise
-            done = self._run(Task(role, prompt, path, level, (), logs), turn)
-            commit = self.work.commit(n, f"{self.name(n)}: {ticket.title}")
+            done = self._run(Task(role, prompt, path, level, (), logs, more), turn)
+            commit = self.work.commit(n, self._message(ticket, mine("any", done), s.record.tasks))
             if going and not commit and self.work.started(n):
                 head = self.work.head(n)  # committed before afk ended, but not written down
                 commit = head if head != s.record.commit else ""
             if commit:
                 with suppress(OSError, RuntimeError):  # the check pushes it again
                     self.work.push(n)
-            return lambda: self._worked(n, step, commit, done)
+            return lambda: self._worked(n, step, commit, done, mine(commit, done))
 
         return work
 
-    def _worked(self, n: int, step: Step, commit: str, done: Done | None) -> None:
+    def _worked(
+        self, n: int, step: Step, commit: str, done: Done | None, tasks: tuple[str, ...]
+    ) -> None:
         role = Role.SENIOR_DEV if step.action is Action.SENIOR_ATTEMPT else Role.DEV
         if done:
-            self._note_run(n, role, done, answers.undo_of(done.reply.text))
-        event: Event = Worked(commit)
+            repair = step.action is not Action.BUILD
+            self._note_run(n, role, done, answers.undo_of(done.reply.text), repair=repair)
+        event: Event = Worked(commit, step.action is Action.BUILD, tasks)
         if role is Role.SENIOR_DEV:
             self.board.happened(n, WHO, SeniorMoved(Senior.RUNNING))
             event = SeniorMoved(Senior.SUBMITTED if commit else Senior.UNABLE, commit)
         said = done.reply.text[-2000:] if done else "found after a restart"
         self.board.happened(n, done.agent.name if done else WHO, event, said)
-        self._after_work(n, new_commit=bool(commit))
+        self._after_work(n, new_commit=bool(commit or tasks))
 
     def _after_work(self, n: int, *, new_commit: bool) -> None:
         state = self.board.ticket(n).state
-        to = after_work(state, new_commit=new_commit)
+        # A later task that came to nothing leaves the commit of the earlier ones.
+        there = state is State.BUILDING and bool(add_up(self.board.history(n)).commit)
+        to = after_work(state, new_commit=new_commit or there)
         if to is not state:
             self.board.move(n, to, WHO, "a new commit" if new_commit else "no new commit")
 
@@ -878,7 +928,7 @@ class Loop:
             path = self.work.settle(n, commit, logs / LEFT_OVER)
             change = self.work.change(n)
             try:
-                got = self._judge(ticket, commit, path, logs)
+                got = self._judge(ticket, commit, path, logs, between=bool(s.tasks_left))
             except Conflict:
                 return lambda: self._moved(n, "")
             # Before anybody repairs a change that may be fine.
@@ -893,7 +943,10 @@ class Loop:
                     raise Away(got.output)
                 if base:
                     self._base_said(*base)
-                detail = {"commit": commit, "ci": got.ci.value, "risk": risk, "output": got.output}
+                detail = {
+                    "commit": commit, "ci": got.ci.value, "risk": risk, "output": got.output,
+                    "between": got.between,
+                }  # fmt: skip
                 self.board.note(n, WHO, CHECKED, "", detail)
                 if lane is not ticket.lane:
                     self.board.edit(n, {"lane": lane}, WHO, why)
@@ -902,8 +955,13 @@ class Loop:
 
         return work
 
-    def _judge(self, ticket: Ticket, commit: str, path: Path, logs: Path) -> Checked:
-        """The project's checks on this machine first, then CI, if there is one."""
+    def _judge(
+        self, ticket: Ticket, commit: str, path: Path, logs: Path, *, between: bool
+    ) -> Checked:
+        """The project's checks on this machine first, then CI, if there is one.
+
+        `between`: more tasks follow. The own checks are enough then, if the project has some.
+        """
         own = self._checked.get(commit)
         if own is None:
             self.work.push(ticket.number)
@@ -913,6 +971,8 @@ class Loop:
                     own = self.check(self.project.checks, self.project.check_minutes, path, logs)
         if not self.forge:
             return own
+        if between and self.project.checks and own.ci is Ci.GREEN:
+            return replace(own, between=True)
         number = self._publish(self.forge, ticket, commit)
         if own.ci not in {Ci.GREEN, Ci.NONE}:
             return own
@@ -932,6 +992,15 @@ class Loop:
         """The number of its pull request, which closes the ticket's issue when it is merged."""
         branch, issue = self.work.branch(ticket.number), self._issues.get(ticket.number)
         return forge.publish(branch, self._title(ticket), ticket, commit, issue)
+
+    def _message(self, ticket: Ticket, now: Sequence[str], built: Sequence[str]) -> str:
+        """Which of its tasks a commit brings, if it is not the whole ticket."""
+        if not now or len(now) == len(ticket.tasks):
+            return self._title(ticket)
+        first, last = len(built) + 1, len(built) + len(now)
+        which = f"{first}" if first == last else f"{first} to {last}"
+        listed = "\n".join(f"- {t}" for t in now)
+        return f"{self._title(ticket)} ({which} of {len(ticket.tasks)})\n\n{listed}"
 
     def _title(self, ticket: Ticket) -> str:
         return f"{self.name(ticket.number)}: {ticket.title}"
@@ -1255,10 +1324,7 @@ class Loop:
             text += self._earlier(ticket)
         text += self._background(ticket)
         text += prompts.product(self.board.brief())
-        strong = any(c.level >= WHOLE_FROM for c in self.project.roles.get(Role.DEV, ()))
-        prompt = prompts.shape(
-            text, wrong, profiles, self._levels(), may_split=may_split, whole=strong
-        )
+        prompt = prompts.shape(text, wrong, profiles, self._levels(), may_split=may_split)
         has = [c.id for c in ticket.criteria]
 
         def work() -> Apply:

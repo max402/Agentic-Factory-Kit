@@ -48,6 +48,8 @@ class Worked:
     """The Dev finished a build or a repair. No commit: nothing was pushed."""
 
     commit: str = ""
+    building: bool = False  # tasks of the ticket, not a repair
+    tasks: tuple[str, ...] = ()  # those that are done now, in the ticket's words
 
 
 @dataclass(frozen=True)
@@ -153,6 +155,7 @@ class Record:
     """What the history adds up to for the newest commit."""
 
     commit: str = ""
+    tasks: tuple[str, ...] = ()  # those that are built
     passes: int = 0
     requests: int = 0
     repairs: int = 0
@@ -236,6 +239,12 @@ def _new_commit(r: Record, commit: str) -> Record:
 
 
 def _worked(r: Record, event: Worked) -> Record:
+    r = replace(r, tasks=(*r.tasks, *(t for t in event.tasks if t not in r.tasks)))
+    if r.commit and event.building:
+        after = _new_commit(r, event.commit)
+        if event.commit or event.tasks:  # each task may be repaired as often as a small ticket
+            return replace(after, empty_builds=0, repairs_before_review=0)
+        return replace(after, empty_builds=r.empty_builds + 1)
     after = replace(_new_commit(r, event.commit), repair_owed=False, sent_back=False)
     if after.architect_approved is False:  # answered in words, so the architect looks again
         after = replace(after, architect_approved=None)

@@ -78,6 +78,9 @@ class Grok:
     def pays(self, event: Event) -> bool:  # noqa: ARG002
         return False  # it does not say so
 
+    def shortens(self, event: Event) -> bool:  # noqa: ARG002
+        return False  # it does not say so
+
     def usage(self, env: Mapping[str, str], now: float) -> list[Window]:  # noqa: ARG002
         got = document(ask([find_program(self, env), "usage", "--json"], env))
         used, period = got.get("usedPercent"), str(got.get("period") or "plan")

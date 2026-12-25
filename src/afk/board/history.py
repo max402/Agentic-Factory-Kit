@@ -55,5 +55,7 @@ def event_from_data(data: Mapping[str, object]) -> Event:
         values["causes"] = tuple(
             Cause(**c | {"disposition": Disposition(c["disposition"])}) for c in causes
         )
+    if isinstance(tasks := values.get("tasks"), list):
+        values["tasks"] = tuple(map(str, tasks))
     kind: Callable[..., Event] = _KINDS[str(data["type"])]
     return kind(**values)
