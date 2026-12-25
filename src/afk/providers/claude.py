@@ -5,6 +5,7 @@ import re
 import shlex
 import tempfile
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -12,8 +13,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from afk.config.machine import Provider
 from afk.domain.staffing import Window
 from afk.providers.box import Box, Gap, got_through, probe, probe_command
+from afk.providers.prices import price_of
 from afk.providers.rehearsal import rehearse
-from afk.providers.tool import Event, Job, Outcome, Reply, ToolError, ask, document
+from afk.providers.tool import Event, Job, Outcome, Reply, Request, ToolError, ask, document
 from afk.providers.tool import program as find_program
 
 READ = "Read,Grep,Glob"
@@ -67,6 +69,10 @@ class Claude:
         command += ["none", "--no-session-persistence", "--model", job.model]
         if job.effort:
             command += ["--effort", job.effort]
+        price = price_of(job.model)
+        if price and price.dearer_from:
+            # It then sums the conversation up some way before that size and goes on with less.
+            command += ["--autocompact", str(price.dearer_from)]
         if not job.writes:
             return box.wrap([*command, "--tools", READ])
         command += ["--tools", WRITE, "--permission-mode", "acceptEdits"]
@@ -109,12 +115,30 @@ class Claude:
         return env
 
     def reply(self, events: Sequence[Event]) -> Reply:
+        # A message comes in several lines, each with the usage of its whole request.
+        messages = [e.get("message") or {} for e in events if e.get("type") == "assistant"]
+        requests = {m.get("id"): m.get("usage") or {} for m in messages}
+        sums = [e.get("compact_metadata") or {} for e in events if e.get("subtype") == SHORTENED]
+        return replace(
+            self._ending(events, list(requests.values())),
+            each=tuple(map(_request, requests.values())),
+            shortened=tuple((s.get("pre_tokens") or 0, s.get("post_tokens") or 0) for s in sums),
+        )
+
+    def _ending(self, events: Sequence[Event], requests: Sequence[Event]) -> Reply:
         end = next((e for e in reversed(events) if e.get("type") == "result"), None)
-        if end is None:
-            return Reply(Outcome.FAILED)
+        if end is None:  # it was stopped, so only its requests say what it used
+            return Reply(
+                Outcome.FAILED,
+                input_tokens=sum(map(_read, requests)),
+                output_tokens=sum(u.get("output_tokens") or 0 for u in requests),
+                cached_tokens=sum(u.get("cache_read_input_tokens") or 0 for u in requests),
+            )
+        return replace(self._ended(events, end), price=end.get("total_cost_usd"))
+
+    def _ended(self, events: Sequence[Event], end: Event) -> Reply:
         used = end.get("usage") or {}
-        kinds = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-        tokens = (sum(used.get(k) or 0 for k in kinds), used.get("output_tokens") or 0)
+        tokens = (_read(used), used.get("output_tokens") or 0)
         cached = used.get("cache_read_input_tokens")
         text = str(end.get("result") or "")
         if not end.get("is_error"):
@@ -154,7 +178,20 @@ class Claude:
 
 
 LIMIT_EVENT = "rate_limit_event"
+SHORTENED = "compact_boundary"
 PASSING = {401, 403, 408, 429}  # not the fault of the agent
+
+
+def _read(used: Event) -> int:
+    kinds = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    return sum(used.get(k) or 0 for k in kinds)
+
+
+def _request(used: Event) -> Request:
+    stored = used.get("cache_creation_input_tokens") or 0
+    long = (used.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0
+    cached, fresh = used.get("cache_read_input_tokens") or 0, used.get("input_tokens") or 0
+    return Request(cached, stored - long, long, fresh)
 
 
 def _moment(text: str, now: float) -> float | None:

@@ -14,7 +14,8 @@ from afk.config.machine import Provider
 from afk.domain.staffing import Window
 from afk.providers import tool as tools
 from afk.providers.catalog import TOOLS, tool_of
-from afk.providers.tool import Job, Outcome, Reply, ToolError, environment, run, served
+from afk.providers.prices import priced
+from afk.providers.tool import Job, Outcome, Reply, Request, ToolError, environment, run, served
 from tests.fakes import install, model_server
 
 NOW = datetime(2026, 12, 24, 0, 30, tzinfo=UTC).timestamp()
@@ -72,6 +73,69 @@ GOOD: dict[str, list[dict[str, Any]]] = {
         },
     ],
 }
+
+
+def request(name: str, read: int, written: int) -> dict[str, Any]:
+    usage = {"input_tokens": 1, "cache_read_input_tokens": read - 1, "output_tokens": written}
+    return {"type": "assistant", "message": {"id": name, "usage": usage}}
+
+
+def test_every_request_is_counted_once() -> None:
+    lines = [request("a", 10, 1), request("a", 10, 2), request("b", 30, 5), request("c", 20, 1)]
+    end = GOOD["claude"][0] | {"total_cost_usd": 0.25}
+    got = TOOLS["claude"].reply([*lines, end])
+    assert ([r.read for r in got.each], got.price, got.input_tokens) == ([10, 30, 20], 0.25, 10)
+    stopped = TOOLS["claude"].reply(lines)
+    assert (stopped.outcome, stopped.input_tokens, stopped.output_tokens) == (
+        Outcome.FAILED, 60, 8,
+    )  # fmt: skip
+
+
+def test_the_cache_breakpoint_and_every_summary_are_kept() -> None:
+    usage = {
+        "input_tokens": 3, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 50,
+        "cache_creation": {"ephemeral_5m_input_tokens": 10, "ephemeral_1h_input_tokens": 40},
+    }  # fmt: skip
+    summary = {"pre_tokens": 80_000, "post_tokens": 17_500}
+    got = TOOLS["claude"].reply([
+        {"type": "assistant", "message": {"id": "a", "usage": usage}},
+        {"type": "system", "subtype": "compact_boundary", "compact_metadata": summary},
+    ])  # fmt: skip
+    assert got.each == (Request(cached=100, stored=10, stored_long=40, fresh=3),)
+    assert (got.each[0].breakpoint, got.each[0].read) == (150, 153)
+    assert got.shortened == ((80_000, 17_500),)
+
+
+def test_a_stopped_run_is_priced_by_its_requests() -> None:
+    plan = Provider("claude", "claude")
+    short = Request(cached=50_000, stored=0, stored_long=10_000, fresh=0)
+    long = Request(cached=100_000, stored=10_000, stored_long=0, fresh=0)
+    reply = Reply(Outcome.FAILED, input_tokens=170_000, output_tokens=0, each=(short, long))
+    dollars = 0.0005 + 0.002 + 5 * (0.001 + 0.00125)
+    assert priced(reply, plan, "claude-haiku-5-5").price == pytest.approx(dollars)
+    unlisted = replace(reply, each=(), cached_tokens=150_000)
+    assert priced(unlisted, plan, "claude-haiku-5-5").price == pytest.approx(0.0015 + 0.002)
+
+
+def test_prices() -> None:
+    plan, server = Provider("codex", "codex"), Provider("attic", "claude", "http://127.0.0.1:1")
+    reply = Reply(Outcome.OK, input_tokens=1_000_000, output_tokens=100_000, cached_tokens=500_000)
+    assert priced(reply, plan, "gpt-6.2-sol").price == pytest.approx(1 + 0.05 + 1)
+    assert priced(reply, plan, "unheard-of").price is None
+    assert priced(replace(reply, price=7), server, "tiny").price == 0
+    assert priced(replace(reply, price=7), plan, "gpt-6.2-sol").price == 7
+
+
+def test_a_model_with_dearer_long_requests_is_kept_short(
+    tmp_path: Path, env: dict[str, str]
+) -> None:
+    install(tmp_path / "bin", "claude", {"events": GOOD["claude"]})
+    for model, short in (("claude-haiku-5-5", True), ("claude-sonnet-5-6", False)):
+        job = a_job(tmp_path, model=model, writes=True)
+        run(TOOLS["claude"], Provider("claude", "claude"), job, env)
+        args = seen(job)["args"]
+        assert ("--autocompact" in args) == short
+        assert not short or args[args.index("--autocompact") + 1] == "100000"
 
 
 @pytest.mark.parametrize("name", TOOLS)

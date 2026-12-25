@@ -22,7 +22,7 @@ from afk.domain.tickets import Ticket
 from afk.domain.undo import Act, Place, why_not
 from afk.engine import owner
 from afk.engine.checks import has_room, run_checks
-from afk.engine.cost import cost_of, cost_words
+from afk.engine.cost import cost_of, cost_words, requests_of, requests_words
 from afk.engine.crew import Crew
 from afk.engine.health import SIGN, all_lessons, judge
 from afk.engine.loop import Loop
@@ -286,6 +286,10 @@ def _cost(desk: Desk) -> None:
     since = ""
     if desk.args.days is not None:
         since = (datetime.now(UTC) - timedelta(days=desk.args.days)).isoformat(timespec="seconds")
+    if desk.args.requests:
+        found = requests_of(desk.board, since)
+        desk.say(found, requests_words(found))
+        return
     cost = cost_of(desk.board, since)
     desk.say(asdict(cost), cost_words(cost, desk.name))
 
@@ -386,8 +390,18 @@ def add(command: Callable[..., argparse.ArgumentParser], into: Any) -> None:  # 
     report.add_argument(
         "--state", default="", help="with --told: how the product is doing, in a plain sentence"
     )
-    cost = command(into, "cost", _cost, "the tokens used, by kind of work, agent and ticket")
+    cost = command(
+        into,
+        "cost",
+        _cost,
+        "tokens, price and use of the plans, by work, agent, ticket and builder",
+    )
     cost.add_argument("--days", type=float, help="only the last days (default: everything)")
+    cost.add_argument(
+        "--requests",
+        action="store_true",
+        help="every request with its size and cache breakpoint, as CSV",
+    )
     decisions = command(into, "decisions", _decisions, "all decisions, or those with a text")
     decisions.add_argument("text", nargs="*")
     decisions.add_argument("--new", action="store_true", help="only those since the last session")

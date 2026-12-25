@@ -107,6 +107,7 @@ CHOICES = {
     "drop": "drop the ticket",
     "split": "smaller tickets take its place",
 }
+WHOLE_FROM = 3  # the level of a Dev who gets whole features instead of parts
 MOST_TRIES = 3  # in a row that came to nothing
 LAST_TRY = 6  # then the ticket is put aside, whatever the step was
 LEFT_OVER = "left-over.patch"
@@ -1254,7 +1255,10 @@ class Loop:
             text += self._earlier(ticket)
         text += self._background(ticket)
         text += prompts.product(self.board.brief())
-        prompt = prompts.shape(text, wrong, profiles, self._levels(), may_split=may_split)
+        strong = any(c.level >= WHOLE_FROM for c in self.project.roles.get(Role.DEV, ()))
+        prompt = prompts.shape(
+            text, wrong, profiles, self._levels(), may_split=may_split, whole=strong
+        )
         has = [c.id for c in ticket.criteria]
 
         def work() -> Apply:

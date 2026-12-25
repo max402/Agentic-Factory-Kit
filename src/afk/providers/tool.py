@@ -13,7 +13,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
@@ -65,6 +65,24 @@ class Job:
 
 
 @dataclass(frozen=True)
+class Request:
+    """What the model read in one request. Up to the cache breakpoint all is in the cache then."""
+
+    cached: int  # found in the cache
+    stored: int  # put into it for five minutes
+    stored_long: int  # put into it for an hour
+    fresh: int  # after the breakpoint, so not in the cache
+
+    @property
+    def breakpoint(self) -> int:
+        return self.cached + self.stored + self.stored_long
+
+    @property
+    def read(self) -> int:
+        return self.breakpoint + self.fresh
+
+
+@dataclass(frozen=True)
 class Reply:
     outcome: Outcome
     text: str = ""
@@ -73,6 +91,11 @@ class Reply:
     input_tokens: int = 0  # cached ones included
     output_tokens: int = 0
     cached_tokens: int | None = None  # of the input, read again for little; None: not said
+    each: tuple[Request, ...] = ()  # to the model, in order; empty: not said
+    # The size of the conversation before and after the tool made it shorter, each time. The request
+    # that sums it up is not among `each`: the tool does not list it.
+    shortened: tuple[tuple[int, int], ...] = ()
+    price: float | None = None  # in dollars, as if there were no plan; None: not known
     by_afk: bool = False  # with LIMIT: afk stopped it, the service did not say so
 
 
@@ -290,15 +313,15 @@ def _result(tool: Tool, job: Job, late: str, spent: str) -> Reply:
     reply = tool.reply(_events(out))
     if spent:
         by_afk = spent != FOR_MONEY
-        return Reply(Outcome.LIMIT, reply.text, spent, reply.resets_at, by_afk=by_afk)
+        return replace(reply, outcome=Outcome.LIMIT, error=spent, by_afk=by_afk)
     if late:
-        return Reply(Outcome.TIMEOUT, reply.text, late)
+        return replace(reply, outcome=Outcome.TIMEOUT, error=late, resets_at=None)
     ended = "was ended" if code is None else f"ended with {code}"
     if reply.outcome is Outcome.OK and code != 0:
-        return Reply(Outcome.FAILED, reply.text, ended)
+        return replace(reply, outcome=Outcome.FAILED, error=ended)
     if reply.outcome is Outcome.FAILED and not reply.error:
         said = errors.read_text(encoding="utf-8", errors="replace").strip()[-500:]
-        return Reply(Outcome.FAILED, reply.text, said or ended)
+        return replace(reply, error=said or ended)
     return reply
 
 

@@ -17,6 +17,7 @@ from afk.machine.processes import AGENT, end_left_over, goes_on
 from afk.machine.slots import NO_LIMIT, slot_file
 from afk.providers.box import Gap
 from afk.providers.catalog import tool_of
+from afk.providers.prices import priced
 from afk.providers.tool import (
     Job,
     Outcome,
@@ -32,6 +33,10 @@ from afk.providers.tool import (
 
 WRITES = {Role.DEV, Role.SENIOR_DEV}
 COMMANDS = WRITES | {Role.QA}  # may run programs in the checkout; all others only read
+
+
+# Name of a limit -> percent used, and when it starts again.
+Used = Mapping[str, Sequence[float | None]]
 
 
 class Nobody(RuntimeError):
@@ -55,6 +60,9 @@ class Done:
     logs: Path
     seconds: float = 0
     prompt: int = 0  # characters that afk gave it; what it read by itself comes on top
+    begun: float = 0  # seconds since 1970; 0: not known
+    before: Used = field(default_factory=dict)  # the plan at its start
+    after: Used = field(default_factory=dict)  # and at its end
 
 
 @dataclass
@@ -162,7 +170,7 @@ class Crew:
         used_up = self.meter.watch(provider, agent.model)
         job.logs.mkdir(parents=True, exist_ok=True)
         begun = self.clock()
-        about = {"agent": vars(agent), "begun": begun}
+        about = {"agent": vars(agent), "begun": begun, "used": self._used(provider, agent.model)}
         (job.logs / AGENT).write_text(json.dumps(about), encoding="utf-8")
         reply = run(tool_of(provider), provider, job, self.env, used_up, slot)
         return self._done(agent, provider, job, reply, begun)
@@ -170,9 +178,23 @@ class Crew:
     def _done(
         self, agent: Candidate, provider: Provider, job: Job, reply: Reply, begun: float
     ) -> Done:
+        ended = self.clock()
+        after = self._used(provider, agent.model)
         if reply.outcome is Outcome.LIMIT and not provider.url and not reply.by_afk:
             self.meter.limit_met(provider, reply.resets_at, agent.model)
-        return Done(agent, reply, job.logs, self.clock() - begun, len(job.prompt))
+        try:
+            before = json.loads((job.logs / AGENT).read_text(encoding="utf-8")).get("used") or {}
+        except (OSError, ValueError, AttributeError):
+            before = {}
+        reply = priced(reply, provider, agent.model)
+        return Done(
+            agent, reply, job.logs, ended - begun, len(job.prompt), begun, before, after
+        )  # fmt: skip
+
+    def _used(self, provider: Provider, model: str) -> Used:
+        """How much of the plan is used now, by all who use it."""
+        windows = self.meter.read(provider).windows
+        return {w.name: (w.used, w.resets_at) for w in windows if w.model.lower() in model.lower()}
 
     def _gaps_of(self, provider: Provider, job: Job) -> dict[Gap, list[str]]:
         """Tried before every start, because an update of a tool can open its box."""

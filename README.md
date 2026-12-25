@@ -23,7 +23,8 @@ repo = "someone/shop"   # on GitHub; leave it out for a project without GitHub
 auto_merge = ["fast", "standard", "careful"]   # lanes that merge without you; [] for none
 architect_on_standard = true        # the architect also reviews standard tickets
 
-[roles]                 # who may do it; the one with the most of its plan left starts
+[roles]                 # who may do it; the one with the most of its plan left starts,
+                        # an own server after a plan with plenty left and before a short one
 dev = ["local-high"]
 senior_dev = ["sonnet-high"]
 reviewer = ["sonnet-low", "opus-medium"]   # must be stronger than the author, and level 3 or more
@@ -98,7 +99,7 @@ When the checks of the base branch itself fail, afk makes a bug ticket for it wi
 | `afk report` | The news since the last session |
 | `afk decisions TEXT`, `afk change 12 "…"` | What afk decided, and how to decide something else. The report shows only the few that matter, 7 at most; `afk decisions --new` lists all since the last session |
 | `afk dashboard` | Shows all of it in the browser, read-only, on this machine. `--home-network` also opens it for your phone, with a secret link |
-| `afk cost --days 7` | The tokens used, by kind of work, agent and ticket |
+| `afk cost --days 7` | Tokens, list price, the largest request and the share of the 5-hour and weekly limits, by kind of work, agent and ticket. Also what a finished ticket costs with everything around it, by who built it first, and how often the architect refused what the reviewer had approved. `--requests` lists every request as CSV, with its size and where its cache breakpoint was, for tools that tell |
 | `afk health` | Every 3 hours fixed rules look for trouble that comes again and again: the same failure, many repairs, a ticket far dearer or slower than usual, one that stands still. The analyst judges only what is new. `--now` looks without a model |
 | `afk wiki` | With `wiki = "docs/wiki"` in `[project]`, agents get the pages that fit the files of their ticket. A page names them in a line like `Files: src/shop/*`. This command lists dead links, pages about files that are gone and pages nobody gets |
 | `afk lessons` | What agents have learned here and the analyst has kept; the next agents get it. `--drop 3` takes one back |

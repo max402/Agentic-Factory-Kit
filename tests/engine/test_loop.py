@@ -21,6 +21,7 @@ from afk.domain.planner import Action, Step
 from afk.domain.staffing import Candidate
 from afk.domain.tickets import Criterion, Kind, Lane, Method, Priority, Proof, Size, Ticket
 from afk.domain.undo import Place
+from afk.engine import prompts
 from afk.engine.answers import SHAPED, BadAnswerError, read_shape
 from afk.engine.checks import Checked
 from afk.engine.crew import Done, Nobody, Task
@@ -584,3 +585,14 @@ def test_a_second_review_gets_only_the_repair(board: Board, tmp_path: Path) -> N
     assert ["## The repair" in p for p in prompts] == [False, True]
     assert "C1: wrong (a:1)" in prompts[1]
     assert "AC1: pass, test_one" in prompts[1]
+
+
+def test_a_strong_developer_gets_whole_features() -> None:
+    parts, whole = (
+        prompts.shape("T", "", {}, 3, may_split=True, whole=strong) for strong in (False, True)
+    )
+    assert "Up to three belong" in parts
+    assert '"L"' not in parts
+    assert "A whole feature is one ticket" in whole
+    assert '"L" for one whole feature' in whole
+    assert "A whole feature" not in prompts.shape("T", "", {}, 3, may_split=False, whole=True)

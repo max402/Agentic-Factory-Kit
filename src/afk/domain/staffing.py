@@ -105,7 +105,8 @@ def offer(windows: Sequence[Window], model: str, now: float, keep_free: float) -
 def ranked(pool: Sequence[Candidate], offers: Mapping[str, Offer]) -> list[Candidate]:
     """Who can start now, the one with the most to spare first, else in the pool's order.
 
-    `offers` are by the candidates' names.
+    An own server has no limit. It counts like a plan that is used at an even pace: a plan with
+    more to spare comes first, and one that gets short is relieved. `offers` are by the names.
     """
     free = [c for c in pool if not offers[c.name].blocked]
-    return sorted(free, key=lambda c: -offers[c.name].spare)
+    return sorted(free, key=lambda c: -(1.0 if math.isinf(s := offers[c.name].spare) else s))

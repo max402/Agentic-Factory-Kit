@@ -95,3 +95,9 @@ def test_the_most_to_spare_starts_and_the_order_settles_a_tie() -> None:
     offers = {"small": Offer(0.5), "middle": Offer(), "strong": Offer(9, "limit")}
     offers["strong-harder"] = Offer(0.5)
     assert ranked(POOL, offers) == [MIDDLE, STRONG_HARDER, SMALL]
+
+
+def test_a_server_without_a_limit_comes_between_a_rich_plan_and_a_short_one() -> None:
+    server, plan = SMALL, MIDDLE
+    assert ranked([server, plan], {"small": Offer(), "middle": Offer(1.2)}) == [plan, server]
+    assert ranked([plan, server], {"small": Offer(), "middle": Offer(0.8)}) == [server, plan]

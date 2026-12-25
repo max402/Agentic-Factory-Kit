@@ -20,18 +20,22 @@ class Model:
     level: int
 
 
-# The strong model of each service, then the normal one.
-HOSTED: Mapping[str, tuple[Model, Model]] = {
-    "claude": (Model("claude-opus-5-6", 4), Model("claude-sonnet-5-6", 3)),
+# The strong model of each service, then the normal one, then a cheap one if it has one.
+HOSTED: Mapping[str, tuple[Model, ...]] = {
+    "claude": (
+        Model("claude-opus-5-6", 4),
+        Model("claude-sonnet-5-6", 3),
+        Model("claude-haiku-5-5", 1),
+    ),
     "codex": (Model("gpt-6.3-astra", 4), Model("gpt-6.2-sol", 3)),
     "grok": (Model("grok-4.7", 3), Model("grok-4.6", 2)),
 }
 SERVED_LEVEL = 1
-# Role -> which of the two and with how much effort, in order of preference.
+# Role -> which of them and with how much effort, in order of preference.
 WANTED: Mapping[Role, Sequence[tuple[int, str]]] = {
     Role.ARCHITECT: [(0, "medium")],
     Role.ANALYST: [(1, "medium")],
-    Role.DEV: [],
+    Role.DEV: [(2, "medium"), (1, "medium")],  # plain tickets, then whole features
     Role.SENIOR_DEV: [(1, "high")],
     Role.REVIEWER: [(1, "low"), (0, "medium")],  # the second for changes by a senior
     Role.QA: [],

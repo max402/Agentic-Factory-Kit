@@ -127,9 +127,10 @@ def test_init_guides_to_a_team(shop: Path, afk: Run, monkeypatch: pytest.MonkeyP
     assert (code, said.endswith("written\n")) == (0, True)
     project = load(shop)
     assert project.key == "SHOP"
-    assert [c.model for c in project.roles[Role.DEV]] == ["tiny"]
-    assert project.roles[Role.DEV][0].effort == "low"
-    assert project.roles[Role.REVIEWER][0].level > project.roles[Role.DEV][0].level
+    cheap, whole, own = project.roles[Role.DEV]
+    assert (cheap.level, whole.level, own.level) == (1, 3, 1)
+    assert (own.model, own.effort) == ("tiny", "low")
+    assert project.roles[Role.REVIEWER][0].level > cheap.level
     server = load_machine(shop.parent / "config/afk/machine.toml").provider("attic")
     assert (server.url, server.slots) == (url, 2)
     status = subprocess.run(["git", "status", "--porcelain"], capture_output=True, check=True)

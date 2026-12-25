@@ -27,7 +27,14 @@ from afk.domain.lifecycle import Role
 from afk.domain.staffing import Candidate
 from afk.engine.crew import COMMANDS, Crew
 from afk.forge.github import repo_of
-from afk.providers.catalog import FOR_SERVERS, HOSTED, SERVED_LEVEL, TOOLS, WANTED, tool_of
+from afk.providers.catalog import (
+    FOR_SERVERS,
+    HOSTED,
+    SERVED_LEVEL,
+    TOOLS,
+    WANTED,
+    tool_of,
+)
 from afk.providers.tool import ToolError, environment, program, served
 
 ROLES = {
@@ -85,7 +92,8 @@ class Guide:
             self.say(f"  {n:>2}  {o.model}, level {o.level}, uses {o.draws_on}")
         self.say(
             "A ticket needs level 1 to 3. A reviewer needs a higher level than the author.\n"
-            "Of several agents, the one with the most of its plan left works first."
+            "Of several agents, the one with the most of its plan left works first. An own server\n"
+            "comes after a plan with plenty left and before one that gets short."
         )
         agents: dict[str, Candidate] = {}
         roles = {role: self._pool(role, options, agents) for role in ROLES}
@@ -218,15 +226,18 @@ class Guide:
             pool = self.project.roles.get(role, ())
             return [(by_name[c.provider, c.model], c.effort, c.level) for c in pool]
         own = [o for o in options if o.provider not in HOSTED]
-        if role in {Role.DEV, Role.QA} and own:
-            return [(o, o.effort("high"), o.level) for o in _one_each(own)][
-                : None if role is Role.DEV else 1
-            ]
+        servers = [(o, o.effort("high"), o.level) for o in _one_each(own)]
+        if role is Role.QA and servers:
+            return servers[:1]
+        return self._hosted(role, options) + (servers if role is Role.DEV else [])
+
+    def _hosted(self, role: Role, options: list[Option]) -> list[tuple[Option, str, int]]:
         for name, models in HOSTED.items():
             hosted = {o.model: o for o in options if o.provider == name}
             if all(m.name in hosted for m in models):
                 wanted = WANTED[role] or [(1, "medium")]
-                return [(hosted[models[n].name], e, models[n].level) for n, e in wanted]
+                there = [(models[n], e) for n, e in wanted if n < len(models)]
+                return [(hosted[m.name], e, m.level) for m, e in there]
         return []
 
 

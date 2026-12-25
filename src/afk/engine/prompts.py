@@ -174,7 +174,21 @@ resolved, still_failing, regressed, awaiting_evidence or withdrawn. Keep its `bl
         else ""
     )
     return f"""Review a change against its ticket. You can read the files in the current folder.
-A finding blocks only if it breaks a criterion, a test, security or behavior that worked before.
+Look at it twice, and only then answer.
+
+First as a senior developer: does it do what every criterion asks? Follow the new code with inputs
+the tests do not try: empty, very large, malformed, repeated, at the same time, cancelled, failing
+half way. Do the tests prove what they claim, or would they pass without the change?
+
+Then as the architect, who knows the whole project. Read what calls the changed code, what it
+relies on, and the project's own design documents, not the change alone:
+- Does a guard, limit or check that exists elsewhere also have to hold here?
+- Can private data or a key get into a log, an error or a file through it?
+- What happens on another system, with other settings around it, or after a crash?
+- Does it keep to the structure and the decisions that are there, or add a second way for something?
+
+A finding blocks only if it breaks a criterion, a test, security, behavior that worked before or a
+written design decision, or if it can lose data or fail with an input or state that will occur.
 Everything else is a note with "blocking": false. A criterion is "unclear" only if nothing proves
 it, or if the ticket can mean two things that need different code; `ticket_unclear` then says which.
 Name everything that blocks now, because later reviews only look at the repairs.{again}
@@ -286,9 +300,16 @@ End your answer with this JSON object:
  "can_be_undone": "yes" | "no" | "unsure"}}"""
 
 
-SPLIT = """
+_SMALL = """
 First count the things in the wish that somebody could use without the others. Up to three belong
-into one ticket. With more, or if it is more than "M" or needs more than 7 criteria, split it. A
+into one ticket. With more, or if it is more than "M" or needs more than 7 criteria, split it. A"""
+# A strong developer builds a feature in one go. Every further ticket would cost another start,
+# another review and another merge.
+_WHOLE = """
+A whole feature is one ticket here, also if it goes across all parts of the product. Split only if
+it is more than "L" or needs more than 7 criteria, or if parts have nothing to do with each
+other. A"""
+SPLIT = """
 criterion is one behaviour with its examples; several packed into one is the same as too many.
 Tickets cost time, so make few parts, 8 at most, with two or three such things in each. Each part
 works afterwards, and somebody can use or see it; never "the backend of". What changes the same
@@ -306,8 +327,16 @@ If you do not split it, work it out:
 
 
 def shape(
-    ticket: str, wrong: str, profiles: Mapping[str, str], levels: int, *, may_split: bool
+    ticket: str,
+    wrong: str,
+    profiles: Mapping[str, str],
+    levels: int,
+    *,
+    may_split: bool,
+    whole: bool = False,
 ) -> str:
+    """`whole`: a developer is there who builds whole features."""
+    largest = ',\n  "L" for one whole feature of several days' if whole else ""
     qa = ""
     if profiles:
         listed = "".join(f'\n  - "{name}": {what}' for name, what in profiles.items())
@@ -324,15 +353,15 @@ of them, and usually for none: only if the owner would probably want to be asked
 choice gives a different product or is hard to change later. Wording, formats, names and rare cases
 never matter. Settle technical details in the criteria without listing them. Choose nothing where
 the owner has spoken.
-{again}{SPLIT if may_split else ""}
+{again}{(_WHOLE if whole else _SMALL) + SPLIT if may_split else ""}
 - `story`: who wants what, and why.
 - `criteria`: 1 to 7, each one concrete with example values, never "every input". Each has a proof:
   "ci" with the name of the test that will show it, or "diff" for texts that only have to be
   there.{qa}
-- `size`: "XS" for minutes, "S" for an hour, "M" for a day of a person. Never
+- `size`: "XS" for minutes, "S" for an hour, "M" for a day of a person{largest}. Never
   more: then take the first useful part.
-- `level`: 1 for plain work, 2 for work across parts, 3 for hard problems. The team
-  can build up to level {levels}.
+- `level`: 1 for plain work{' up to "S"' if whole else ""}, 2 for work across parts, 3 for hard
+  problems{' and all of "L"' if whole else ""}. The team can build up to level {levels}.
 - `lane`: "fast" for a small and clear change, "standard" for most, "careful" for logins, money,
   data, security or something that cannot be undone.
 - `files`: those that will probably change, tests included.
