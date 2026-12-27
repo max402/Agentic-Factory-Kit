@@ -13,12 +13,13 @@ from afk.config.machine import Machine, Provider
 from afk.config.project import Project
 from afk.domain.lifecycle import Role
 from afk.domain.staffing import Candidate
+from afk.engine import crew as crews
 from afk.engine.crew import Crew, Nobody, Task
 from afk.machine.processes import end_left_over, ended_with, goes_on
 from afk.machine.slots import slot
 from afk.providers import box as boxes
 from afk.providers import tool as tools
-from afk.providers.box import Gap
+from afk.providers.box import Gap, got_through
 from afk.providers.tool import Outcome, Reply
 from tests.fakes import install
 
@@ -192,6 +193,15 @@ def test_an_open_box_stops_the_start(world: World) -> None:
     with pytest.raises(Nobody, match="c: its box is not closed, see afk doctor: files"):
         crew.start(world.task(Role.ANALYST))
     assert "b as dev: files is open: " in crew.open_boxes(world.work)[0]
+
+
+def test_a_box_that_could_not_be_tried_says_why(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(crews, "gaps", lambda *_: got_through(""))
+    crew = world.crew({Role.DEV: (B,)}, accepted_gaps=frozenset())
+    with pytest.raises(Nobody, match="b: its box could not be tried: the probe did not run"):
+        crew.start(world.task())
 
 
 def test_a_tool_that_cannot_be_held_never_writes(world: World) -> None:

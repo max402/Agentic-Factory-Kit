@@ -122,7 +122,7 @@ class Crew:
                     continue
                 job = self._job(agent, task)
                 if through := self._gaps_of(provider, job):
-                    why[agent.name] = "its box is not closed, see afk doctor: " + ", ".join(through)
+                    why[agent.name] = _open_box(through)
                     continue
                 picked()  # it has its place, so whoever comes next may look for one
                 return self._run(agent, provider, job, None if held == NO_LIMIT else held)
@@ -292,3 +292,10 @@ class Crew:
             elif pool and fitting[0].level == author.level:
                 found.append(f"no stronger agent reviews {author.name}, only {names} of its level")
         return found
+
+
+def _open_box(through: Mapping[Gap, Sequence[str]]) -> str:
+    reasons = {what for found in through.values() for what in found}
+    if set(through) == set(Gap) and len(reasons) == 1:  # it could not be tried at all
+        return f"its box could not be tried: {reasons.pop()}"
+    return "its box is not closed, see afk doctor: " + ", ".join(through)

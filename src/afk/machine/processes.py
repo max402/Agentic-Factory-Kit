@@ -3,10 +3,12 @@
 import os
 import signal
 import subprocess
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
+from typing import IO
 
 FILE = "process"  # in the folder of a run
 AGENT = "agent.json"  # who runs there; only an agent can go on without afk
@@ -121,13 +123,17 @@ def end_group(process: subprocess.Popen[bytes]) -> None:
 def run_logged(
     command: Sequence[str], folder: Path, env: Mapping[str, str], logs: Path, seconds: float
 ) -> int | None:
-    """Its exit code, None if it took too long. What it printed is added to `output.log`."""
+    """Its exit code, None if it took too long. What it printed is added to `output.log`.
+
+    The program writes to a pipe, not to the file: in a box the file is closed for it, and Node does
+    not even start when it may not look at its own output.
+    """
     with (
         (logs / "output.log").open("ab") as out,
         subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL,
-            stdout=out,
+            stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             env=dict(env),
             cwd=folder,
@@ -135,9 +141,19 @@ def run_logged(
         ) as process,
     ):
         remember(process.pid, logs)
+        copy = threading.Thread(target=_copy, args=(process, out), daemon=True)
+        copy.start()
         try:
             return process.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
             return None
         finally:
             end_group(process)
+            copy.join(timeout=5)
+
+
+def _copy(process: subprocess.Popen[bytes], out: IO[bytes]) -> None:
+    with suppress(OSError, ValueError):  # closed, because something outlived its group
+        while process.stdout and (part := os.read(process.stdout.fileno(), 65536)):
+            out.write(part)
+            out.flush()
