@@ -142,7 +142,7 @@ class Forge(Protocol):
     ) -> int: ...
     def tell(self, number: int, words: Sequence[Word]) -> None: ...
     def ci(self, commit: str) -> tuple[Ci, str]: ...
-    def merge(self, number: int, commit: str, title: str) -> str: ...
+    def merge(self, number: int, commit: str, title: str, *, keep: bool = False) -> str: ...
     def proven(self, check: str, commit: str) -> tuple[bool | None, str]: ...
     def base_ci(self) -> BaseCi: ...
     def withdraw(self, branch: str) -> int: ...
@@ -752,6 +752,9 @@ class Loop:
             self.work.prepare(n)
             if (head := self.work.head(n)) != commit:  # brought up to date before afk died
                 return lambda: self._moved(n, head)
+            # Before the question, because a yes counts for one commit.
+            if ticket.kind is Kind.STORY and (line := self._in_line(ticket)) is not None:
+                return lambda: self._moved(n, line)
             if self.work.up_to_date(n):
                 return lambda: self._ask(self.board.ticket(n), step)
             new = self.work.bring_up_to_date(n)
@@ -1670,6 +1673,8 @@ class Loop:
             if self.work.head(n) != s.record.commit and not self.work.merged(n):
                 # afk died after it had brought the branch up to date.
                 return lambda: self._moved(n, self.work.head(n))
+            if ticket.kind is Kind.STORY and (line := self._in_line(ticket)) is not None:
+                return lambda: self._moved(n, line)
             made = self._merge_it(ticket, commit, words)
             if made:
                 return lambda: self._merged(n, made)
@@ -1683,11 +1688,24 @@ class Loop:
 
         return work
 
+    def _in_line(self, ticket: Ticket) -> str | None:
+        """Brings a story's branch into one line on the newest base, before it is merged.
+
+        None: it is so already. Empty: the base branch conflicts. Else the new commit.
+        """
+        n = ticket.number
+        self.work.fetch()
+        if self.work.merged(n):
+            return None
+        if not self.work.up_to_date(n) and not self.work.bring_up_to_date(n):
+            return ""
+        return self.work.linearize(n, self._title(ticket)) or None
+
     def _merge_it(self, ticket: Ticket, commit: str, words: Sequence[Word]) -> str:
         """The commit in the base branch. Empty: the base branch has moved."""
-        n, title = ticket.number, self._title(ticket)
+        n, title, keep = ticket.number, self._title(ticket), ticket.kind is Kind.STORY
         if not self.forge or n in self.stories:
-            return self.work.merge(n, title)
+            return self.work.merge(n, title, keep=keep)
         number = self._publish(self.forge, ticket, commit)
         if not self.work.merged(n):
             self.forge.tell(number, words)
@@ -1695,7 +1713,7 @@ class Loop:
             self.work.fetch()
             if not self.work.merged(n) and not self.work.up_to_date(n):  # merged before a crash
                 return ""
-            made = self.forge.merge(number, commit, title)
+            made = self.forge.merge(number, commit, title, keep=keep)
             self.work.fetch()
         return made
 

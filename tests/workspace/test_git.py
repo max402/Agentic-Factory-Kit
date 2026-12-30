@@ -48,7 +48,7 @@ def test_from_a_checkout_to_the_base_branch(ws: Workspace) -> None:
     made = ws.merge(1, "Merge 1")
     assert made
     assert ws.merge(1, "Merge 1") == made  # after a crash nothing happens twice
-    assert git(ws.main, "rev-list", "--count", "origin/main") == "3"
+    assert git(ws.main, "rev-list", "--count", "origin/main") == "2"
     assert ws.remove(1)
     assert not ws.path(1).exists()
     # The owner's checkout was not touched.

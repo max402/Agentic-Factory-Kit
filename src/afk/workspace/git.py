@@ -1,7 +1,8 @@
 """An own checkout for each ticket, and the only code that commits, pushes and merges.
 
-Hooks are off, because a checkout shares them with the owner's. Nothing is ever forced: the base
-branch is merged into the ticket's branch, and a merge that has already happened is noticed.
+Hooks are off, because a checkout shares them with the owner's. The base branch has a straight line
+of commits: a ticket arrives as one, and a merge that has already happened is noticed by its files.
+It is never forced. Only a story's own branch is rewritten, to get that line before it is merged.
 """
 
 import os
@@ -18,6 +19,7 @@ NAME, MAIL = "afk", "afk@localhost"
 REMOTE = ("fetch", "push", "ls-remote")
 MOST_LINES = 4000  # of a diff that an agent gets to read at once
 STORY_SIZE = 4  # features, for the diff of a story
+FEATURE = "afk-feature:"  # ends the message of a feature's commit in its story
 
 
 class GitError(RuntimeError):
@@ -223,7 +225,14 @@ class Workspace:
         return bool(self._git(self.path(ticket), "status", "--porcelain"))
 
     def merged(self, ticket: int) -> bool:
-        return self._is_part(ticket, "HEAD", self.target(ticket))
+        """The base branch has these commits, or a commit with exactly these files."""
+        target = self.target(ticket)
+        if self._is_part(ticket, "HEAD", target):
+            return True
+        path = self.path(ticket)
+        since = self._ask(path, "merge-base", "HEAD", target)
+        trees = self._git(path, "log", "--format=%T", f"{since}..{target}").split()
+        return self._git(path, "rev-parse", "HEAD^{tree}") in trees
 
     def up_to_date(self, ticket: int) -> bool:
         return self._is_part(ticket, self.target(ticket), "HEAD")
@@ -311,16 +320,16 @@ class Workspace:
         branch = self.branch(ticket)
         self._git(self.path(ticket), "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
 
-    def merge(self, ticket: int, message: str) -> str:
-        """Merges the finished branch into the base branch. Empty: the base has moved.
+    def merge(self, ticket: int, message: str, *, keep: bool = False) -> str:
+        """Puts the finished branch on the base branch. Empty: the base has moved.
 
-        The new commit has the tree that was checked. If the push gets through and afk dies, the
-        next try finds the branch merged.
+        As one commit with the tree that was checked. `keep`: the branch is a straight line already,
+        so its own commits go on. If the push gets through and afk dies, the next try finds it done.
         """
         with self.alone:
-            return self._merge(ticket, message)
+            return self._merge(ticket, message, keep=keep)
 
-    def _merge(self, ticket: int, message: str) -> str:
+    def _merge(self, ticket: int, message: str, *, keep: bool) -> str:
         path = self.path(ticket)
         self.fetch(ticket)
         base, target = self.base_of(ticket), self.target(ticket)
@@ -328,8 +337,9 @@ class Workspace:
             return self._git(path, "rev-parse", target)
         if not self.up_to_date(ticket):
             return ""
-        parents = ("-p", target, "-p", "HEAD")
-        made = self._git(path, "commit-tree", "HEAD^{tree}", *parents, "-m", message)
+        if ticket in self.onto:  # so that the story can tell its features from its repairs
+            message = f"{message}\n\n{FEATURE} {self.branch(ticket)}"
+        made = self.head(ticket) if keep else self._commit_tree(path, "HEAD", target, message)
         pushed = self._run(path, ("push", "-q", "origin", f"{made}:refs/heads/{base}"))
         self.fetch(ticket)
         if pushed.returncode and not self.merged(ticket):
@@ -337,6 +347,54 @@ class Workspace:
                 return ""
             raise GitError(pushed.stderr.strip()[:500])
         return made
+
+    def linearize(self, story: int, message: str) -> str:
+        """Makes a straight line of a story's branch: a commit for each feature, one for the rest.
+
+        The files stay exactly as they are. The branch has to hold the newest base branch. Empty: it
+        was a straight line already.
+        """
+        with self.alone:
+            path, target = self.path(story), self.target(story)
+            span = f"{target}..HEAD"
+            commits = self._git(path, "rev-list", "--reverse", "--topo-order", "--no-merges", span)
+            said = {c: self._git(path, "log", "-1", "--format=%B", c) for c in commits.split()}
+            features = [c for c, words in said.items() if f"\n{FEATURE} " in words]
+            rest = [c for c in said if c not in features]
+            merges = self._git(path, "rev-list", "--merges", span)
+            if not merges and rest in ([], [self.head(story)]):
+                return ""
+            tip = self._replay(path, target, {c: said[c] for c in features})
+            if self._tree(path, "HEAD") != self._tree(path, tip):
+                if tip != self._git(path, "rev-parse", target):
+                    message = f"{message} (fixes from its review)"
+                tip = self._commit_tree(path, "HEAD", tip, message)
+            branch = self.branch(story)
+            old = self._git(path, "rev-parse", _remote(branch))
+            lease = f"--force-with-lease=refs/heads/{branch}:{old}"
+            self._git(path, "push", "-q", lease, "origin", f"{tip}:refs/heads/{branch}")
+            self._git(path, "reset", "-q", "--hard", tip)
+            return tip
+
+    def _replay(self, path: Path, target: str, commits: Mapping[str, str]) -> str:
+        """These commits, one after the other on the target. The target: they do not go so."""
+        start = tip = self._git(path, "rev-parse", target)
+        for commit, words in commits.items():
+            command = ("merge-tree", "--write-tree", f"--merge-base={commit}^", tip, commit)
+            done = self._run(path, command)
+            if done.returncode:  # settled somewhere later, so it all becomes one commit
+                return start
+            tree = done.stdout.split()[0]
+            if tree != self._tree(path, tip):
+                tip = self._git(path, "commit-tree", tree, "-p", tip, "-m", words)
+        return tip
+
+    def _tree(self, path: Path, commit: str) -> str:
+        return self._git(path, "rev-parse", f"{commit}^{{tree}}")
+
+    def _commit_tree(self, path: Path, files_of: str, parent: str, message: str) -> str:
+        tree = f"{files_of}^{{tree}}"
+        return self._git(path, "commit-tree", tree, "-p", parent, "-m", message)
 
     # --------------------------------------------------------------------------------- git
 

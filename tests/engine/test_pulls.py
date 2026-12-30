@@ -271,4 +271,4 @@ def test_a_story_is_one_pull_request(world: World) -> None:
     world.run()
     assert [world.board.ticket(n).state for n in (top, *parts)] == [State.DONE] * 3
     assert [p["branch"] for p in world.github.pulls] == [f"afk/{top}"]
-    assert world.merged_in_base() == [f"SHOP-{top}: Prices (#1)"]
+    assert world.merged_in_base() == ["SHOP-2: Change 1", "SHOP-3: Change 2"]

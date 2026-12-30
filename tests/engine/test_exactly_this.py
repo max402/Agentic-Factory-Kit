@@ -106,7 +106,8 @@ def test_a_pull_request_merged_by_hand_does_not_swallow_the_repair(world: World)
             world.github.protected = False
             sha = world.github.git("rev-parse", f"refs/heads/afk/{n}")
             if not world.github.pulls[0]["merged"]:
-                world.github.merge("1", {"sha": sha, "commit_title": "by hand"})
+                body = {"sha": sha, "merge_method": "squash", "commit_title": "by hand"}
+                world.github.merge("1", body)
             world.github.protected = True
         return start(task, lambda: None)
 

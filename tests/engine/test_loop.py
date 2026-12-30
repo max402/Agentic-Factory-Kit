@@ -128,7 +128,7 @@ class Outside:
         self.may_die()
         return "" if keep_conflict else self.head(n)
 
-    def merge(self, n: int, _: str) -> str:
+    def merge(self, n: int, _: str, **__: object) -> str:
         self.may_die()
         if n in self.merged_at:
             return f"m{self.merged_at[n]}"

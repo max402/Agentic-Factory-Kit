@@ -198,3 +198,45 @@ def test_the_criteria_of_the_features_get_new_numbers() -> None:
         ("AC4", "B, as AC4 says."),
     ]
     assert got["lane"] is Lane.CAREFUL
+
+
+def history(ws: Workspace) -> list[str]:
+    git(ws.main, "fetch", "-q", "origin")
+    assert not git(ws.main, "log", "--merges", "--format=%s", "origin/main")
+    return git(ws.main, "log", "--reverse", "--format=%s", "origin/main").splitlines()[1:]
+
+
+def test_a_story_arrives_as_one_commit_for_each_feature(board: Board, tmp_path: Path) -> None:
+    ws, team = practice(tmp_path), Team()
+    story(board)
+    run(loop_of(board, ws, team, tmp_path))
+    assert history(ws) == ["SHOP-2: Change 1", "SHOP-3: Change 2"]
+
+
+def test_the_repairs_of_a_story_are_one_commit_more(board: Board, tmp_path: Path) -> None:
+    ws, team = practice(tmp_path), Team(finds=1)
+    story(board)
+    run(loop_of(board, ws, team, tmp_path))
+    assert history(ws) == ["SHOP-2: Change 1", "SHOP-3: Change 2", "SHOP-1: Prices"]
+
+
+def test_a_story_goes_on_top_of_what_was_merged_meanwhile(board: Board, tmp_path: Path) -> None:
+    ws, team = practice(tmp_path), Team()
+    top, (_, second) = story(board)
+    board.move(second, State.PARKED, "me")
+    loop = loop_of(board, ws, team, tmp_path)
+    run(loop)
+    other = board.add(ticket(9, lane=Lane.STANDARD), "me")
+    run(loop)
+    board.move(second, State.READY, "me")
+    run(loop)
+    assert board.ticket(top).state is State.DONE
+    assert history(ws) == [f"SHOP-{other}: Change 9", "SHOP-2: Change 1", "SHOP-3: Change 2"]
+    assert len(files(ws)) == 4
+
+
+def test_a_ticket_alone_arrives_as_one_commit(board: Board, tmp_path: Path) -> None:
+    ws, team = practice(tmp_path), Team(red=1)
+    board.add(ticket(1, lane=Lane.STANDARD), "me")
+    run(loop_of(board, ws, team, tmp_path))
+    assert history(ws) == ["SHOP-1: Change 1"]

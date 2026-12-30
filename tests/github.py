@@ -141,10 +141,16 @@ class FakeGithub:
             ("APPROVE", body["sha"])
         ]:
             raise RefusedError("needs an approval")
-        tree = self.git("merge-tree", "--write-tree", "main", body["sha"]).splitlines()[0]
-        old = self.git("rev-parse", "main")
-        parents = ("-p", old, "-p", body["sha"])
-        made = self.git("commit-tree", tree, *parents, "-m", body["commit_title"])
+        made = self.git("rev-parse", "main")
+        if body["merge_method"] == "squash":
+            tree = self.git("merge-tree", "--write-tree", "main", body["sha"]).splitlines()[0]
+            made = self.git("commit-tree", tree, "-p", made, "-m", body["commit_title"])
+        else:  # rebase: every commit again, on the newest main
+            assert body["merge_method"] == "rebase"
+            for commit in self.git("rev-list", "--reverse", f"main..{body['sha']}").split():
+                how = ("merge-tree", "--write-tree", f"--merge-base={commit}^", made, commit)
+                words = self.git("log", "-1", "--format=%B", commit)
+                made = self.git("commit-tree", self.git(*how).split()[0], "-p", made, "-m", words)
         self.git("update-ref", "refs/heads/main", made)
         self.pulls[int(number) - 1] |= {
             "merged": True, "state": "closed", "merge_commit_sha": made, "head": pull["head"],

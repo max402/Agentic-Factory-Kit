@@ -169,12 +169,17 @@ class Pulls:
 
     # ------------------------------------------------------------------------------ merge
 
-    def merge(self, number: int, commit: str, title: str) -> str:
-        """Merges exactly this commit. Empty: GitHub refuses, because something has moved."""
+    def merge(self, number: int, commit: str, title: str, *, keep: bool = False) -> str:
+        """Merges exactly this commit. Empty: GitHub refuses, because something has moved.
+
+        As one commit. `keep`: the branch is a straight line, and each of its commits goes on.
+        """
         pull = self.writer("GET", self._at(f"/pulls/{number}"), None)
         if pull["merged"]:  # by somebody else perhaps, without the newest commit
             return str(pull["merge_commit_sha"]) if pull["head"]["sha"] == commit else ""
-        body = {"sha": commit, "merge_method": "merge", "commit_title": f"{title} (#{number})"}
+        body = {"sha": commit, "merge_method": "rebase"}
+        if not keep:
+            body |= {"merge_method": "squash", "commit_title": f"{title} (#{number})"}
         try:
             return str(self.writer("PUT", self._at(f"/pulls/{number}/merge"), body)["sha"])
         except RefusedError:
