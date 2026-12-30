@@ -81,6 +81,15 @@ def last_object(text: str) -> dict[str, Any]:
     return found
 
 
+def stopped_early(text: str) -> bool:
+    """A writer ends with its JSON object. Without one it may have only said what it does next."""
+    try:
+        last_object(text)
+    except BadAnswerError:
+        return True
+    return False
+
+
 def undo_of(text: str) -> Undo:
     """For who writes code. Silence is a doubt."""
     try:

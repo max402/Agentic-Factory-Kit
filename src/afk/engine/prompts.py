@@ -143,6 +143,20 @@ over what fits this part, once you have checked it: `git diff HEAD...{commit}` o
 `git show {commit}:FILE`."""
 
 
+def went_on(prompt: str, said: str) -> str:
+    """For one more run, after one that ended before its answer."""
+    return f"""{prompt}
+
+## You stopped too early
+
+Your last run ended without the JSON object that closes an answer. What it changed is in the files.
+It said last:
+
+{said[-600:]}
+
+Do what is still missing, then answer as asked above."""
+
+
 def build(ticket: str, *, left_over: bool) -> str:
     more = "\n\nAn earlier run ended in the middle. Its changes are in the files." * left_over
     return f"""Build this ticket in the current folder. Write tests for every change of behavior,

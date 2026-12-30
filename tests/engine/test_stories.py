@@ -240,3 +240,24 @@ def test_a_ticket_alone_arrives_as_one_commit(board: Board, tmp_path: Path) -> N
     board.add(ticket(1, lane=Lane.STANDARD), "me")
     run(loop_of(board, ws, team, tmp_path))
     assert history(ws) == ["SHOP-1: Change 1"]
+
+
+class Quitter(Team):
+    """The first writer says only what it will do next."""
+
+    def start(self, task: Task, picked: Callable[[], None] = lambda: None) -> Done:
+        done = super().start(task, picked)
+        if task.role is Role.DEV and len(self.saw) == 1:
+            return Done(done.agent, Reply(Outcome.OK, "Now I'll write the tests."), Path())
+        return done
+
+
+def test_a_writer_that_stops_early_is_asked_once_more(board: Board, tmp_path: Path) -> None:
+    ws, team = practice(tmp_path), Quitter()
+    n = board.add(ticket(1, lane=Lane.STANDARD), "me")
+    run(loop_of(board, ws, team, tmp_path))
+    writers = [p for role, p in team.prompts if role is Role.DEV]
+    assert len(writers) == 2
+    assert "Now I'll write the tests." in writers[1]
+    assert board.ticket(n).state is State.DONE
+    assert not [d for d in board.decisions() if d.state == "waiting"]

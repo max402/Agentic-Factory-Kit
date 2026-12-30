@@ -923,6 +923,10 @@ class Loop:
                 turn[1].set()
                 raise
             done = self._run(Task(role, prompt, path, level, (), logs, more), turn)
+            early = None
+            if answers.stopped_early(done.reply.text):  # once, then it counts as it is
+                again = prompts.went_on(prompt, done.reply.text)
+                early, done = done, self._run(Task(role, again, path, level, (), logs, more), turn)
             commit = self.work.commit(n, self._message(ticket, mine("any", done), s.record.tasks))
             if going and not commit and self.work.started(n):
                 head = self.work.head(n)  # committed before afk ended, but not written down
@@ -930,14 +934,22 @@ class Loop:
             if commit:
                 with suppress(OSError, RuntimeError):  # the check pushes it again
                     self.work.push(n)
-            return lambda: self._worked(n, step, commit, done, mine(commit, done))
+            return lambda: self._worked(n, step, commit, done, mine(commit, done), early)
 
         return work
 
     def _worked(
-        self, n: int, step: Step, commit: str, done: Done | None, tasks: tuple[str, ...]
+        self,
+        n: int,
+        step: Step,
+        commit: str,
+        done: Done | None,
+        tasks: tuple[str, ...],
+        early: Done | None = None,  # a run that stopped before its answer
     ) -> None:
         role = Role.SENIOR_DEV if step.action is Action.SENIOR_ATTEMPT else Role.DEV
+        if early:
+            self._note_run(n, role, early)
         if done:
             repair = step.action is not Action.BUILD
             self._note_run(n, role, done, answers.undo_of(done.reply.text), repair=repair)
