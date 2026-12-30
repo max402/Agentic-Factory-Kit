@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from afk.board.store import Board, Entry
+from afk.domain.history import add_up
 from afk.domain.lifecycle import FINISHED, Role, State
+from afk.domain.review import Disposition
 from afk.domain.tickets import Ticket
 from afk.engine import answers, prompts
 from afk.engine.cost import RAN, used
@@ -35,6 +37,10 @@ FIRST = 600.0  # seconds after the start, so that restarts do not ask each time
 AGAIN = 1800.0  # seconds, after a look that came to nothing
 CAUSES = {"afk", "agent", "project", "outside"}
 VERDICTS = {"ignore", "watch", "ticket"}
+# Review notes are what did not block a merge. Once a day the analyst plans or drops the new ones.
+NOTES, NOTES_AT, FOLLOWED = "notes", "notes_at", "note_followed"
+DAY = 86400.0
+DECISIONS = {"planned", "fixed", "dropped"}
 
 # Title and story of a fault of afk itself -> where the ticket went. Empty: nowhere.
 type Improve = Callable[[str, str], str]
@@ -43,6 +49,37 @@ type Beside = Callable[[Callable[[], Done]], Future[Done]]
 
 class Starter(Protocol):
     def start(self, task: Task, picked: Callable[[], None] = ...) -> Done: ...
+
+
+@dataclass(frozen=True)
+class Note:
+    ticket: int
+    text: str
+
+
+def notes_after(board: Board, after: int) -> tuple[list[Note], int]:
+    """The open review notes of the tickets that were finished after this event."""
+    entries, until = board.news(after)
+    done = dict.fromkeys(
+        e.ticket
+        for e in entries
+        if e.what == "moved"
+        and isinstance(s := e.detail.get("state"), list)
+        and s[-1] == State.DONE
+    )
+    found = list[Note]()
+    closed = {Disposition.RESOLVED, Disposition.WITHDRAWN}
+    for n in done:
+        texts = dict[str, str]()
+        for e in board.events(n):
+            if isinstance(said := e.detail.get("findings"), dict):
+                texts |= said
+        found += [
+            Note(n, texts[c.id])
+            for c in add_up(board.history(n)).causes
+            if not (c.blocking or c.duplicate_of or c.disposition in closed) and c.id in texts
+        ]
+    return found, until
 
 
 @dataclass(frozen=True)
@@ -108,6 +145,7 @@ class Health:
     running: Path | None = None  # the logs of the analyst that is asked now
     _next: float | None = None
     _asked: tuple[list[Signal], list[Lesson], int, Future[Done]] | None = None
+    _notes: tuple[list[Note], int] = ([], 0)  # asked about, and the event they reach to
 
     def look(self, hours: float, beside: Beside, improve: Improve) -> list[str]:
         """Asked in every round. Returns what is new for the log."""
@@ -121,19 +159,33 @@ class Health:
         helped = self._what_helped()
         signs, until = self.new_signs()
         proposed = [x for x in all_lessons(self.board) if x.kept is None]
-        if not signs and not proposed:
+        notes, upto = self._notes = self._new_notes()
+        if not notes and upto:
+            self._noted(upto)
+        if not signs and not proposed and not notes:
             self.board.set_mark(MARK, until)
             return helped
         prompt = prompts.health(
             [_sign_words(i, s) for i, s in enumerate(signs, start=1)],
             [f"{x.number}. {x.text}" for x in proposed],
             [x.text for x in all_lessons(self.board) if x.kept],
+            [f"{i}. (ticket {x.ticket}) {x.text}" for i, x in enumerate(notes, start=1)],
         )
         logs = self.logs / f"health-{self.clock():.0f}"
         task = Task(Role.ANALYST, prompt, self.folder, 1, (), logs)
         self._asked = signs, proposed, until, beside(lambda: self.crew.start(task))
         self.running = logs
         return helped
+
+    def _new_notes(self) -> tuple[list[Note], int]:
+        """Once a day. Empty and 0: it is not yet time."""
+        if (last := self.board.mark(NOTES_AT)) and self.clock() - last < DAY:
+            return [], 0
+        return notes_after(self.board, self.board.mark(NOTES))
+
+    def _noted(self, upto: int) -> None:
+        self.board.set_mark(NOTES, upto)
+        self.board.set_mark(NOTES_AT, int(self.clock()))
 
     def new_signs(self) -> tuple[list[Signal], int]:
         """Those that nobody has judged, that are watched, or that came back after their ticket."""
@@ -187,17 +239,20 @@ class Health:
     def _take_in(self, improve: Improve) -> list[str]:
         assert self._asked  # noqa: S101
         signs, proposed, until, future = self._asked
+        notes, upto = self._notes
         self._asked = self.running = None
         try:
             done = future.result()
             if done.reply.outcome is not Outcome.OK:
                 raise answers.BadAnswerError(done.reply.error or done.reply.outcome)  # noqa: TRY301
             said = read_health(done.reply.text, len(signs), [x.number for x in proposed])
+            followed = read_notes(done.reply.text, len(notes)) if notes else ([], [])
         except Exception as error:  # noqa: BLE001  the look is repeated, the tickets go on
             self._next = self.clock() + AGAIN
             return [f"health check came to nothing: {error}"]
         with self.board.write():
-            about = signs[0].tickets[0] if signs else proposed[0].ticket
+            first = [x.ticket for x in proposed] + [x.ticket for x in notes]
+            about = signs[0].tickets[0] if signs else first[0]
             self.board.note(about, done.agent.name, RAN, "", used(Role.ANALYST, done))
             words = [self._judged(s, a, done, improve) for s, a in zip(signs, said[0], strict=True)]
             for lesson, a in zip(proposed, said[1], strict=True):
@@ -205,6 +260,32 @@ class Health:
                 files = {"files": a["files"]}
                 self.board.note(lesson.ticket, done.agent.name, JUDGED, a["text"], detail | files)
             self.board.set_mark(MARK, until)
+            if notes:
+                words += self._follow(notes, *followed, done.agent.name)
+                self._noted(upto)
+        return words
+
+    def _follow(
+        self,
+        notes: Sequence[Note],
+        decided: Sequence[Mapping[str, Any]],
+        tickets: Sequence[Mapping[str, Any]],
+        who: str,
+    ) -> list[str]:
+        """Makes tickets of the planned notes, which afk then works out and builds."""
+        words, made = list[str](), dict[int, int]()
+        for planned in tickets:
+            taken = [notes[i - 1] for i in planned["notes"]]
+            listed = "\n".join(f"- {x.text}" for x in taken)
+            story = f"{planned['story']}\n\nReview notes:\n{listed}"
+            new = Ticket(0, planned["title"], story=story, discovered_from=taken[0].ticket)
+            number = self.board.add(new, who, "planned from review notes")
+            self.board.move(number, State.SHAPING, who, "planned from review notes")
+            made |= dict.fromkeys(planned["notes"], number)
+            words.append(f"ticket {number} from {len(taken)} review notes: {planned['title']}")
+        for i, (note, answer) in enumerate(zip(notes, decided, strict=True), start=1):
+            detail = {"text": note.text, "decision": answer["decision"], "made": made.get(i)}
+            self.board.note(note.ticket, who, FOLLOWED, answer["why"], detail)
         return words
 
     def _judged(self, sign: Signal, answer: Mapping[str, Any], done: Done, improve: Improve) -> str:
@@ -260,6 +341,31 @@ def read_health(
         if a["keep"] and not 0 < len(a["text"]) <= LONGEST:
             raise answers.BadAnswerError("a lesson is one short sentence")
     return [judged[i] for i in sorted(judged)], [kept[i] for i in lessons]
+
+
+def read_notes(text: str, count: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    data = answers.last_object(text)
+    decided = _by_number(data, "notes")
+    if set(decided) != set(range(1, count + 1)):
+        raise answers.BadAnswerError("every review note has to be there exactly once")
+    for a in decided.values():
+        a["why"] = str(a.get("why") or "").strip()
+        if a.get("decision") not in DECISIONS or (a["decision"] != "planned" and not a["why"]):
+            raise answers.BadAnswerError("a note is planned, or fixed or dropped with a reason")
+    tickets = data.get("tickets") or []
+    if not isinstance(tickets, list) or not all(isinstance(t, dict) for t in tickets):
+        raise answers.BadAnswerError("tickets must be a list")
+    taken = list[int]()
+    for t in tickets:
+        t["title"], t["story"] = (str(t.get(k) or "").strip() for k in ("title", "story"))
+        numbers = t.get("notes")
+        if not (t["title"] and t["story"] and isinstance(numbers, list) and numbers):
+            raise answers.BadAnswerError("a ticket needs a title, a story and its notes")
+        taken += numbers
+    planned = [i for i, a in sorted(decided.items()) if a["decision"] == "planned"]
+    if sorted(taken, key=str) != sorted(planned, key=str) or len(tickets) > MOST_TICKETS:
+        raise answers.BadAnswerError("each planned note is in exactly one of 3 tickets at most")
+    return [decided[i] for i in sorted(decided)], tickets
 
 
 def _by_number(data: Mapping[str, Any], name: str) -> dict[int, dict[str, Any]]:

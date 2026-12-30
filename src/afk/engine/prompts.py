@@ -93,10 +93,33 @@ def wiki(found: Iterable[tuple[str, str]]) -> str:
     return f"\n\n## Background from the project's wiki\n\n{listed}" if listed else ""
 
 
-def health(signs: Iterable[str], proposed: Iterable[str], known: Iterable[str]) -> str:
+_NOTES = """
+
+## Review notes
+
+A reviewer left these on changes that are merged, so nobody will read them again. Check each one
+against the code as it is now. `decision`: "fixed" when the code no longer has the problem,
+"dropped" when it is not worth a developer's run (taste, a rare case without harm, or against a
+decision of the owner), else "planned". "fixed" and "dropped" need `why`. Put the planned ones into
+as few `tickets` as you can, 3 at most: one ticket is a whole feature or a whole area, never one for
+each note. A ticket needs a `title`, a `story` that says in detail what is wrong and how one will
+see that it is better, and the numbers of its `notes`.
+
+{}"""
+_NOTES_ANSWER = """,
+ "notes": [{"number": 1, "decision": "planned" | "fixed" | "dropped", "why": ""}],
+ "tickets": [{"title": "", "story": "", "notes": [1]}]"""
+
+
+def health(
+    signs: Iterable[str], proposed: Iterable[str], known: Iterable[str], notes: Iterable[str] = ()
+) -> str:
     listed = "\n\n".join(signs) or "none"
     new = "\n".join(proposed) or "none"
     old = "\n".join(f"- {k}" for k in known) or "- none yet"
+    said = "\n".join(notes)
+    follow = _NOTES.format(said) if said else ""
+    answer = _NOTES_ANSWER if said else ""
     return f"""You look after a system in which agents work on tickets by themselves. Fixed rules
 have found the signs of trouble below. Find the cause of each one. You can read the project's code
 in the current folder.
@@ -124,14 +147,14 @@ for less testing, less care, other rights or a way around a rule.
 {new}
 
 Kept already:
-{old}
+{old}{follow}
 
 {_RULES}
 
 End your answer with this JSON object, with every sign and every proposed lesson exactly once:
 {{"signs": [{{"number": 1, "cause": "afk" | "agent" | "project" | "outside",
    "verdict": "ignore" | "watch" | "ticket", "why": "one sentence", "title": "", "story": ""}}],
- "lessons": [{{"number": 1, "keep": true | false, "text": "...", "files": []}}]}}"""
+ "lessons": [{{"number": 1, "keep": true | false, "text": "...", "files": []}}]{answer}}}"""
 
 
 def earlier(commit: str) -> str:

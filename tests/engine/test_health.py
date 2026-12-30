@@ -9,6 +9,7 @@ import pytest
 from afk.board.store import Board
 from afk.domain.lifecycle import Role, State
 from afk.domain.staffing import Candidate
+from afk.domain.tickets import Lane
 from afk.engine.answers import BadAnswerError
 from afk.engine.cost import RAN, WASTED
 from afk.engine.crew import Done, Task
@@ -21,11 +22,15 @@ from afk.engine.health import (
     lessons_for,
     propose,
     read_health,
+    read_notes,
 )  # fmt: skip
 from afk.engine.report import collect, words
 from afk.engine.signals import signals
 from afk.providers.tool import Outcome, Reply
 from tests.engine.test_loop import Outside, board, luck_of, run, ticket
+from tests.engine.test_stories import Team, loop_of
+from tests.engine.test_stories import run as drive
+from tests.workspace.test_git import practice
 
 __all__ = ["board"]
 FAR = 4e9  # after every clock of a test
@@ -252,3 +257,38 @@ def test_a_ticket_that_the_owner_finishes_first_stays_as_the_owner_wants_it(
     run(board, outside, tmp_path)
     assert (board.ticket(n).title, board.ticket(n).state) == ("Mine", State.DONE)
     assert not board.noted("failed")
+
+
+def test_the_notes_of_a_merged_ticket_are_followed_up(board: Board, tmp_path: Path) -> None:
+    n = board.add(ticket(1, lane=Lane.STANDARD), "me")
+    drive(loop_of(board, practice(tmp_path), Noting(), tmp_path))
+    assert board.ticket(n).state is State.DONE
+    answer = {
+        "signs": [],
+        "lessons": [],
+        "notes": [{"number": 1, "decision": "planned"}],
+        "tickets": [{"title": "Handle it", "story": "The list can be empty.", "notes": [1]}],
+    }
+    look = Look(board, answer, tmp_path)
+    look.look()
+    made = board.ticket(n + 1)
+    assert (made.title, made.state) == ("Handle it", State.SHAPING)
+    assert "the empty list" in made.story
+    look.look()
+    look.look()
+    assert len(look.doctor.prompts) == 1
+
+
+def test_a_planned_note_needs_a_ticket() -> None:
+    said = {"notes": [{"number": 1, "decision": "planned"}], "tickets": []}
+    with pytest.raises(BadAnswerError):
+        read_notes(json.dumps(said), 1)
+
+
+class Noting(Team):
+    """The review passes and leaves a note."""
+
+    def review(self, prompt: str) -> dict[str, object]:
+        said = super().review(prompt)
+        note = {"cause": "C1", "state": "open", "blocking": False, "text": "the empty list"}
+        return said | {"findings": [note]}
