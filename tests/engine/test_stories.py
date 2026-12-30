@@ -8,7 +8,7 @@ from pathlib import Path
 from afk.board.store import Board, Link
 from afk.domain.history import Ci
 from afk.domain.lifecycle import Role, State
-from afk.domain.stories import story_of, whole
+from afk.domain.stories import grouped, story_of, whole
 from afk.domain.tickets import Criterion, Kind, Lane, Ticket
 from afk.domain.undo import Place
 from afk.engine.checks import Checked
@@ -268,3 +268,10 @@ def test_the_reviewer_hears_about_the_named_tests(board: Board, tmp_path: Path) 
     board.add(ticket(1, lane=Lane.STANDARD), "me")
     run(loop_of(board, ws, team, tmp_path))
     assert "The tests that the criteria name:\n- AC1 [ci] " in team.reviews()[0]
+
+
+def test_the_parts_of_a_split_are_put_into_stories() -> None:
+    assert [len(g) for g in grouped(3)] == [3]
+    assert [len(g) for g in grouped(5)] == [3, 2]
+    assert [len(g) for g in grouped(8)] == [4, 4]
+    assert [list(g) for g in grouped(2)] == [[0, 1]]

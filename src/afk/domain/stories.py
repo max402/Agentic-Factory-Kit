@@ -12,6 +12,7 @@ from dataclasses import replace
 from afk.domain.lifecycle import FINISHED, State
 from afk.domain.tickets import Criterion, Detail, Kind, Lane, Ticket
 
+MOST_FEATURES = 4  # in a story that afk makes
 GROUPS = {Kind.EPIC, Kind.STORY}  # they hold other tickets
 JOINED = {State.VERIFYING, State.DONE}  # a feature in one of these is in its story's branch
 _DROPPED = {State.CANCELLED, State.DUPLICATE}
@@ -89,3 +90,15 @@ def _renumbered(criterion: Criterion, numbers: Mapping[str, str]) -> Criterion:
 
 def _ids(text: str, numbers: Mapping[str, str]) -> str:
     return _ID.sub(lambda m: numbers.get(m[0], m[0]), text)
+
+
+def grouped(parts: int) -> list[range]:
+    """The places of the parts of a split, as stories of 4 at most and as even as that goes."""
+    count = -(-parts // MOST_FEATURES)
+    size, more = divmod(parts, count)
+    at, found = 0, list[range]()
+    for i in range(count):
+        end = at + size + (i < more)
+        found.append(range(at, end))
+        at = end
+    return found

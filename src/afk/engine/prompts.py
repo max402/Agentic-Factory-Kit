@@ -384,16 +384,19 @@ see few tickets, and every further one costs another review and another merge. S
 more than "L" or needs more than 12 criteria, or if parts have nothing to do with each other. A"""
 SPLIT = """
 criterion is one behaviour with its examples; several packed into one is the same as too many.
-Tickets cost time, so make few parts, 8 at most, with two or three such things in each. Each part
-works afterwards, and somebody can use or see it; never "the backend of". What changes the same
-lines belongs together. The parts are worked out later, one by one, so do not work out the first.
+Each part is a whole feature with two or three such things in it, never smaller: 8 at most. 3 or 4
+features make a story, which is reviewed and merged as one, so list the parts that belong together
+next to each other. Each part works afterwards, and somebody can use or see it; never "the backend
+of". What changes the same lines belongs together. The parts are worked out later, one by one, so do
+not work out the first, but describe each in detail, for somebody who has not seen this: what a user
+does and sees, with examples, and what happens when something goes wrong.
 
 If you split it, end your answer with this object and nothing else. The parts together hold the
 whole wish. `after` names the parts, counted from 1, that have to be merged before. `takes_over` is
 only for a ticket that has criteria already: their numbers, such as "AC1", each in exactly one part.
 Write no new criteria:
 {"why": "why one ticket is too big for it, in one sentence", "parts": [{"title": "...",
- "story": "who wants what, and why", "after": [], "takes_over": []}]}
+ "story": "who wants what, why, and how it behaves", "after": [], "takes_over": []}]}
 
 If you do not split it, work it out:
 """
@@ -424,9 +427,10 @@ choice gives a different product or is hard to change later. Wording, formats, n
 never matter. Settle technical details in the criteria without listing them. Choose nothing where
 the owner has spoken.
 {again}{_WHOLE + SPLIT if may_split else ""}
-- `story`: who wants what, and why.
+- `story`: in detail, who wants what and why, what a user does and sees, and what happens when
+  something goes wrong. Who builds it has nothing else to go by.
 - `criteria`: 1 to 7, for "L" up to 12, each one concrete with example values, never "every
-  input". Each has a proof:
+  input", and so clear that two readers would check the same thing. Each has a proof:
   "ci" with the name of the test that will show it, or "diff" for texts that only have to be
   there.{qa}
 - `size`: "XS" for minutes, "S" for up to four hours of a person, "M" for a day or two,

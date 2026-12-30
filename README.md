@@ -115,6 +115,12 @@ When the checks of the base branch itself fail, afk makes a bug ticket for it wi
 
 **Big wishes.** A whole feature is one ticket, with its tasks as checkboxes. A task is about four hours of work for a person. A small agent builds one task in each session, a strong one (level 3) all that are left. After each task the project's own checks run and afk commits. CI, QA and the review come once, for the whole feature. An agent whose conversation had to be summed up 3 times is stopped, and a stronger one goes on with its files. Only what is too big even for that is split into parts, 8 at most.
 
+**Plans.** The analyst describes each feature in detail, with criteria that can be checked. A wish that is too big for one feature is split into features, and afk puts them into stories of 3 or 4.
+
+**Review notes.** What a review found but did not have to block goes to the analyst once a day, after the merge. It drops each note with a reason or makes tickets of them, which afk builds.
+
+**Named tests.** A reviewer is told how each test ended that a criterion names, as far as the logs of CI and of the project's checks name single tests. So let the test runner print them, such as `pytest -v`.
+
 **One line of history.** A finished ticket arrives on the base branch as one commit, without a merge commit. A story arrives as one commit for each feature, and one more if its review found something. With GitHub, the repository has to allow squash merging and rebase merging.
 
 **Stories.** A story is a few features, usually 3 or 4, that are reviewed and merged as one. Make it with `afk ticket new "Prices" --kind story --story "..."` and add each feature with `afk link SHOP-3 part-of SHOP-2`. A feature is built on the story's branch and is not reviewed by itself: once the project's own checks pass, it joins that branch, and a later feature starts from what is there. When all have joined, the story takes over their criteria and the whole goes through CI, QA and one review. What the review finds is repaired on the story's branch, and only then is it merged. So nothing of a story reaches the base branch before all of it does, and a parked feature holds its story back. Without `[checks]` commands a feature joins untested, and CI sees it first with the whole story.

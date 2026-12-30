@@ -276,7 +276,8 @@ def test_the_parts_of_a_ticket_wait_for_what_it_waited_for(world: World) -> None
     n = world.board.add(big, "me")
     parts = [Part("a", "I want a", (), ()), Part("b", "I want b", (0,), ())]
     world.loop._split(world.board.ticket(n), "me", parts, "too big")  # noqa: SLF001
-    made = [t for t in world.board.tickets().values() if t.part_of == n]
+    tickets = world.board.tickets()
+    made = [t for t in tickets.values() if t.part_of and tickets[t.part_of].part_of == n]
     assert [first in t.blocked_by for t in made] == [True, True]
     assert made[0].number in made[1].blocked_by
 

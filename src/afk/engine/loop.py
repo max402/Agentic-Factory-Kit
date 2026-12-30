@@ -70,7 +70,7 @@ from afk.domain.review import (
 )
 from afk.domain.review import answer_problems as problems_of
 from afk.domain.staffing import Candidate, for_level, independent
-from afk.domain.stories import JOINED, features, story_of, whole
+from afk.domain.stories import JOINED, features, grouped, story_of, whole
 from afk.domain.tasks import left, share
 from afk.domain.tickets import Criterion, Kind, Lane, Method, Ticket
 from afk.domain.undo import Act, Place, Undo, why_not, why_not_merge
@@ -87,6 +87,7 @@ from afk.providers.tool import Outcome, Reply
 from afk.workspace.git import Workspace
 
 WHO = "afk"
+OF_A_SPLIT = "of_a_split"  # notes a story that afk made for the parts of a split
 CHECKED = "checked"  # board events that are no part of the history
 REFRESHED = "refreshed"  # got the repaired base branch, once for each commit
 WITHDRAWN = "withdrawn"  # its pull request is closed
@@ -1504,13 +1505,18 @@ class Loop:
         return max((c.level for c in writers), default=1)
 
     def _is_a_part(self, ticket: Ticket) -> bool:
-        return bool(ticket.part_of and _last(self.board.events(ticket.part_of), SPLIT))
+        if not ticket.part_of:
+            return False
+        events = self.board.events(ticket.part_of)
+        return bool(_last(events, SPLIT) or _last(events, OF_A_SPLIT))
 
     def _earlier(self, ticket: Ticket) -> str:
         """Where the work on the whole is, if the ticket was split after it had begun."""
         if not self._is_a_part(ticket) or not ticket.part_of:
             return ""
-        commit = add_up(self.board.history(ticket.part_of)).commit
+        parent = self.board.ticket(ticket.part_of)
+        frame = parent.part_of if parent.kind is Kind.STORY else None
+        commit = add_up(self.board.history(frame or parent.number)).commit
         return prompts.earlier(commit) if commit else ""
 
     def _split_first(self, ticket: Ticket, done: Done, shaped: answers.Shaped) -> None:
@@ -1518,20 +1524,42 @@ class Loop:
         self._split(ticket, done.agent.name, shaped.parts, shaped.why)
 
     def _split(self, ticket: Ticket, who: str, parts: Sequence[answers.Part], why: str) -> None:
-        """The ticket stays as the frame around its parts and ends with the last of them."""
+        """The ticket stays as the frame around its parts and ends with the last of them.
+
+        The parts are features, and afk puts them into stories, which are reviewed as a whole.
+        """
         n, made = ticket.number, list[int]()
         self.board.make_epic(n, who, why)
-        for part in parts:
+        homes = self._homes(ticket, who, len(parts))
+        for home, part in zip(homes, parts, strict=True):
             new = Ticket(
                 0, part.title, ticket.kind, story=part.story,
                 criteria=tuple(c for c in ticket.criteria if c.id in part.criteria),
                 out_of_scope=ticket.out_of_scope, lane=ticket.lane, priority=ticket.priority,
-                blocked_by=ticket.blocked_by | {made[a] for a in part.after}, part_of=n,
+                blocked_by=ticket.blocked_by | {made[a] for a in part.after}, part_of=home,
             )  # fmt: skip
             made.append(self.board.add(new, who, f"a part of {self.name(n)}"))
             self.board.move(made[-1], State.SHAPING, WHO, "a part of it")
         self.board.note(n, who, SPLIT, why, {"parts": made})
         self._remove(n)
+
+    def _homes(self, frame: Ticket, who: str, count: int) -> list[int]:
+        """What each part of a split belongs to: a new story, or the frame if it is in one."""
+        n = frame.number
+        if story_of(n, self.board.tickets()):
+            return [n] * count
+        groups, homes = grouped(count), list[int]()
+        for i, group in enumerate(groups, start=1):
+            title = frame.title if len(groups) == 1 else f"{frame.title} ({i} of {len(groups)})"
+            story = Ticket(
+                0, title, Kind.STORY, story=frame.story, priority=frame.priority, part_of=n
+            )
+            home = self.board.add(story, who, f"a story of {self.name(n)}")
+            for state in (State.SHAPING, State.READY):  # it is not worked out, its features are
+                self.board.move(home, state, WHO, "it waits for its features")
+            self.board.note(home, who, OF_A_SPLIT, "", {"frame": n})
+            homes += [home] * len(group)
+        return homes
 
     # --------------------------------------------------------------------------- stories
 
@@ -1557,7 +1585,11 @@ class Loop:
             if story.kind is not Kind.STORY or story.state is State.PARKED:
                 continue
             parts = features(n, tickets)
-            if story.state in {State.CANCELLED, State.DUPLICATE}:
+            emptied = not parts and any(t.part_of == n for t in tickets.values())
+            if emptied and story.state not in FINISHED and _last(self.board.events(n), OF_A_SPLIT):
+                self._drop(n, WHO, "all its features were dropped")
+                happened = True
+            elif story.state in {State.CANCELLED, State.DUPLICATE}:
                 for t in parts:
                     if t.state in FINISHED:
                         continue

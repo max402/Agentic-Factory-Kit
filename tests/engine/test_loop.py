@@ -2,6 +2,7 @@
 
 import json
 import random
+import re
 import subprocess
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
@@ -73,6 +74,14 @@ class Outside:
         self.commits.setdefault(n, 0)
         self.seen.setdefault(n, self.base)
         return Path(str(n))
+
+    def take_in_story(self, n: int) -> str:
+        self.commits[n] = self.commits.get(n, 0) + 1
+        self.seen[n] = self.base
+        return self.head(n)
+
+    def linearize(self, *_: object) -> str:
+        return ""
 
     def settle(self, n: int, commit: str, _: Path) -> Path:
         self.left.discard(n)
@@ -203,7 +212,9 @@ class Outside:
             new = {"cause": f"C{len(known) + 1}", "blocking": True, "text": "wrong"}
             findings.append(new)
         status = "fail" if bad else "pass"
-        answers = [{"id": "AC1", "status": status, "evidence": "a.py:1"}]
+        words = task.prompt.split()
+        ids = sorted({w[:-1] for w in words if re.fullmatch(r"AC\d+:", w)} or {"AC1"})
+        answers = [{"id": i, "status": status, "evidence": "a.py:1"} for i in ids]
         return {"criteria": answers, "findings": findings, "can_be_undone": "yes"}
 
 
@@ -375,8 +386,9 @@ def test_a_ticket_that_is_too_big_becomes_several(board: Board, tmp_path: Path) 
     parts = [part("list", criteria=["AC1"]), part("cart", 1, criteria=["AC2"])]
     prompts = split(outside, {"why": "two weeks", "parts": parts})
     run(board, outside, tmp_path)
-    one, two = [t for t in board.tickets().values() if t.part_of == big]
-    assert outside.merges == [one.number, two.number, waits]
+    [story] = [t for t in board.tickets().values() if t.part_of == big]
+    one, two = [t for t in board.tickets().values() if t.part_of == story.number]
+    assert outside.merges == [one.number, two.number, story.number, waits]
     assert (board.ticket(big).kind, board.ticket(big).state) == (Kind.EPIC, State.DONE)
     assert (two.blocked_by, two.priority) == (frozenset({one.number}), Priority.P2)
     assert "A whole feature is one ticket" in prompts[0]

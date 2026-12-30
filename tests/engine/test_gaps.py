@@ -154,7 +154,9 @@ def test_a_stuck_ticket_is_split_and_its_parts_know_the_first_try(world: World) 
     world.team.analyst = analyst
     world.run()
     whole = world.board.ticket(n)
-    parts = [t for t in world.board.tickets().values() if t.part_of == n]
+    [story] = [t for t in world.board.tickets().values() if t.part_of == n]
+    assert (story.kind, story.state) == (Kind.STORY, State.DONE)
+    parts = [t for t in world.board.tickets().values() if t.part_of == story.number]
     assert (whole.kind, whole.state) == (Kind.EPIC, State.DONE)
     assert [(p.title, p.state) for p in parts] == [("One", State.DONE), ("Two", State.DONE)]
     assert '"split"' in asked[0]
