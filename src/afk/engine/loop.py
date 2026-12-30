@@ -63,6 +63,7 @@ from afk.domain.review import (
 )
 from afk.domain.review import answer_problems as problems_of
 from afk.domain.staffing import Candidate, for_level, independent
+from afk.domain.stories import JOINED, features, story_of, whole
 from afk.domain.tasks import left, share
 from afk.domain.tickets import Criterion, Kind, Lane, Method, Ticket
 from afk.domain.undo import Act, Place, Undo, why_not, why_not_merge
@@ -111,6 +112,7 @@ CHOICES = {
 MOST_TRIES = 3  # in a row that came to nothing
 LAST_TRY = 6  # then the ticket is put aside, whatever the step was
 LEFT_OVER = "left-over.patch"
+GATHERED = "gathered"  # a story has taken in its features
 NOT_KEPT = {Action.RUN_QA, Action.VERIFY}  # more than an agent, so a restart repeats them
 WRITING = {Action.BUILD, Action.REPAIR, Action.SENIOR_ATTEMPT}
 # Closer to done goes first.
@@ -202,6 +204,7 @@ class Loop:
     _close_after: dict[int, float] = field(default_factory=dict)
     _closed: set[int] = field(default_factory=set)
     health: Health = field(init=False)
+    stories: dict[int, int] = field(default_factory=dict)  # feature -> the story it goes into
 
     def __post_init__(self) -> None:
         self.health = Health(self.board, self.crew, self.work.main, self.logs, self.clock)
@@ -223,8 +226,17 @@ class Loop:
 
     # ------------------------------------------------------------------------- one round
 
+    def _map(self, tickets: Mapping[int, Ticket]) -> None:
+        """Which feature goes into which story, for the loop and for git."""
+        found = {n: s for n in tickets if (s := story_of(n, tickets))}
+        for known in (self.stories, self.work.onto):  # filled before emptied: threads read it
+            known.update(found)
+            for gone in set(known) - set(found):
+                del known[gone]
+
     def recover(self) -> None:
         """What an earlier loop has left: its agents go on, everything else starts again."""
+        self._map(self.board.tickets())
         self._stale = {d.ticket for d in self.board.decisions() if d.ticket and self._waits(d)}
         for step in self.board.steps().values():
             if step.logs and not self._carry_on(step):
@@ -273,6 +285,8 @@ class Loop:
             if not self._is_off(number):
                 self._take_in(number, future)
         self._call_off()
+        noticed_stories = self._stories() if start and not self.only_proofs else False
+        self._map(self.board.tickets())
         if ended:  # whoever had no place may find one now
             for number in self._no_place - set(ended):
                 if (waits := self.board.steps().get(number)) and not waits.logs:
@@ -288,11 +302,12 @@ class Loop:
                 continue
             started = self._go(ticket, step) or started
         over = self._end_epics()
-        return bool(ended) or started or over or noticed
+        return bool(ended) or started or over or noticed or noticed_stories
 
     def queue(self) -> list[tuple[Ticket, Step]]:
         """What can happen now, the most important first."""
         tickets = self.board.tickets()
+        self._map(tickets)
         settled, _ = settle_priorities(tickets)
         steps, now = self.board.steps(), self.clock()
         found = []
@@ -300,6 +315,8 @@ class Loop:
             if ticket.state in FINISHED | {State.PARKED} or ticket.kind is Kind.EPIC:
                 continue
             if ticket.waiting or self.is_elsewhere(ticket):
+                continue
+            if ticket.kind is Kind.STORY and not self._is_whole(number, tickets):
                 continue
             if number in self.running or (number in steps and steps[number].not_before > now):
                 continue
@@ -325,6 +342,8 @@ class Loop:
             return wanted and bool(self._unproven(ticket)) and self.has_room()
         if self._waits_for_base(ticket, step, tickets):
             return False
+        if step.action is Action.VERIFY and ticket.number in self.stories:
+            return False  # it ends with its story
         if step.action is Action.WAIT:
             return step.waiting in (Waiting.CI, Waiting.ENVIRONMENT) and self.has_checks
         if step.action is Action.ASK_OWNER:
@@ -345,6 +364,8 @@ class Loop:
         self, ticket: Ticket, step: Step, tickets: Mapping[int, Ticket]
     ) -> int | None:
         """The ticket that repairs the base branch, if this step has to wait for it."""
+        if ticket.number in self.stories:  # its story's branch is not the base branch
+            return None
         failed = {Action.REPAIR, Action.SENIOR_ATTEMPT, Action.REVIEW, Action.DECIDE}
         if step.action is not Action.MERGE and step.action not in failed:
             return None
@@ -450,20 +471,47 @@ class Loop:
         # Between two tasks CI is left out, but not before the review.
         enough = last and (tasks_left or not last.get("between"))
         fresh = last if last and enough and last["commit"] == record.commit else None
-        ci = Ci(str(fresh["ci"])) if fresh else Ci.PENDING if self.has_checks else Ci.NONE
+        checked = bool(self.project.checks) if ticket.number in self.stories else self.has_checks
+        ci = Ci(str(fresh["ci"])) if fresh else Ci.PENDING if checked else Ci.NONE
         # Every answer counts: a later review may see only the repair.
         said = [Undo(str(e.detail["undo"])) for e in events if "undo" in e.detail]
+        said += [
+            Undo(str(e.detail["undo"]))
+            for e in self._feature_events(ticket.number)
+            if "undo" in e.detail
+        ]
         risk = why_not(Act.MERGE, self.place) or str((last or {}).get("risk") or "")
+        cannot_undo = risk or why_not_merge({}, said)
+        blockers = open_blockers(ticket, tickets)
+        in_story = ticket.number in self.stories
+        profiles = required_profiles(ticket.criteria)
+        if in_story:  # what joins a story can be taken out again, and QA tries the whole
+            cannot_undo, profiles = "", ()
+        # What is only in another story's branch is not there yet.
+        blockers = sorted(
+            {
+                *blockers,
+                *(
+                    b
+                    for b in ticket.blocked_by
+                    if (s := self.stories.get(b))
+                    and s != self.stories.get(ticket.number)
+                    and b in tickets
+                    and tickets[b].state is not State.DONE
+                ),
+            }
+        )
         return Situation(
             ticket.state,
             ticket.lane,
             record,
             ci,
-            required_profiles(ticket.criteria),
-            tuple(open_blockers(ticket, tickets)),
+            profiles,
+            tuple(blockers),
             "; ".join(ticket.open_questions),
             tasks_left,
-            cannot_undo=risk or why_not_merge({}, said),
+            in_story=in_story,
+            cannot_undo=cannot_undo,
             auto_merge=self.project.auto_merge,
             architect_on_standard=self.project.architect_on_standard,
         )
@@ -471,7 +519,10 @@ class Loop:
     def why(self, number: int) -> str:
         """Why the ticket is where it is."""
         tickets = self.board.tickets()
+        self._map(tickets)
         ticket, step = tickets[number], self.board.steps().get(number)
+        if waits := self._why_of_a_story(ticket, tickets):
+            return waits
         if ticket.waiting:
             return f"waits: {ticket.waiting}"
         if self.is_elsewhere(ticket):
@@ -495,6 +546,18 @@ class Loop:
         if got.action is Action.WAIT and got.waiting is Waiting.DEPENDENCIES:
             return f"waits for {', '.join(map(self.name, open_blockers(ticket, tickets)))}"
         return f"{WORDS.get(got.action, got.action)}: {got.reason}"
+
+    def _why_of_a_story(self, ticket: Ticket, tickets: Mapping[int, Ticket]) -> str:
+        """Why a story, or a feature that is in one, waits for the others."""
+        n, story = ticket.number, self.stories.get(ticket.number)
+        if story and ticket.state is State.VERIFYING:
+            return f"is in {self.name(story)}, and ends when that is merged"
+        if ticket.kind is not Kind.STORY or ticket.state in FINISHED or self._is_whole(n, tickets):
+            return ""
+        late = [t.number for t in features(n, tickets) if t.state not in JOINED]
+        if not late:
+            return "a story that waits for its features; link them with part-of"
+        return f"is reviewed when {', '.join(map(self.name, late))} are built"
 
     # -------------------------------------------------------------------- start and end
 
@@ -895,6 +958,8 @@ class Loop:
         """The checks failed before the base branch was repaired, so they may pass without a run."""
         if not self.forge or s.ci is not Ci.FAILED or s.record.conflict or s.record.sent_back:
             return False
+        if ticket.number in self.stories:
+            return False
         if step.action not in {*WRITING, Action.REVIEW}:
             return False
         events = self.board.events(ticket.number)
@@ -969,7 +1034,7 @@ class Loop:
             if self.project.checks:
                 with self.work.unchanged(ticket.number):
                     own = self.check(self.project.checks, self.project.check_minutes, path, logs)
-        if not self.forge:
+        if not self.forge or ticket.number in self.stories:  # CI runs on the story
             return own
         if between and self.project.checks and own.ci is Ci.GREEN:
             return replace(own, between=True)
@@ -1184,7 +1249,7 @@ class Loop:
     def _review(self, ticket: Ticket, s: Situation, logs: Path) -> Work:
         n, record = ticket.number, s.record
         events = self.board.events(n)
-        authors = self._authors(events)
+        authors = self._authors([*events, *self._feature_events(n)])
         known = {c.id: c for c in record.causes}
         texts = _findings(events)
         listed = [
@@ -1204,6 +1269,8 @@ class Loop:
                 path = self.work.settle(n, record.commit, logs / LEFT_OVER)
                 change = self.work.change(n)
                 text = prompts.ticket_text(ticket, self.name(n))
+                if ticket.kind is Kind.STORY:
+                    text += prompts.WHOLE_STORY
                 if last and last != record.commit and before:
                     repaired = self.work.change(n, since=last, only=change.files).text
                     prompt = prompts.review_again(
@@ -1432,6 +1499,78 @@ class Loop:
         self.board.note(n, who, SPLIT, why, {"parts": made})
         self._remove(n)
 
+    # --------------------------------------------------------------------------- stories
+
+    def _feature_events(self, number: int) -> list[Entry]:
+        """For a story: what happened to its features. Else nothing."""
+        found = _last(self.board.events(number), GATHERED)
+        parts = found["parts"] if found else []
+        numbers = [int(n) for n in parts] if isinstance(parts, list) else []
+        return [e for n in numbers for e in self.board.events(n)]
+
+    def _is_whole(self, number: int, tickets: Mapping[int, Ticket]) -> bool:
+        """All its features are in its branch, and the story knows about each."""
+        parts = features(number, tickets)
+        found = _last(self.board.events(number), GATHERED)
+        if not found or any(t.state not in JOINED for t in parts):
+            return False
+        return found["parts"] == [t.number for t in parts]
+
+    def _stories(self) -> bool:
+        """Puts a story together once its features are in, and ends them with it."""
+        happened, tickets = False, self.board.tickets()
+        for n, story in tickets.items():
+            if story.kind is not Kind.STORY or story.state is State.PARKED:
+                continue
+            parts = features(n, tickets)
+            if story.state in {State.CANCELLED, State.DUPLICATE}:
+                for t in parts:
+                    if t.state in FINISHED:
+                        continue
+                    joined = t.state is State.VERIFYING  # not merged, whatever its state says
+                    drop = self.board.drop_from_story if joined else self._drop
+                    drop(t.number, WHO, "its story was dropped")
+                    happened = True
+            elif story.state is State.DONE:
+                for t in parts:
+                    if t.state is State.VERIFYING:
+                        self._finish(t.number, f"merged with {self.name(n)}")
+                        happened = True
+            elif story.state is not State.VERIFYING:
+                happened = self._gather(story, parts) or happened
+        return happened
+
+    def _drop(self, number: int, who: str, why: str) -> None:
+        self.board.move(number, State.CANCELLED, who, why)
+
+    def _gather(self, story: Ticket, parts: Sequence[Ticket]) -> bool:
+        n, numbers = story.number, [t.number for t in parts]
+        if not parts or any(t.state not in JOINED for t in parts):
+            return False
+        last = _last(self.board.events(n), GATHERED)
+        if (last and last["parts"] == numbers) or n in self.running or n in self.board.steps():
+            return False
+        try:
+            commit = self.work.take_in_story(n)
+        except (OSError, RuntimeError) as error:
+            if self._said.get(n) != str(error):
+                self._said[n] = str(error)
+                self.say(f"{self.name(n)}: {error}")
+            return False
+        own = _texts(last["own"]) if last else [c.id for c in story.criteria]
+        with self.board.write():
+            self.board.edit(n, whole(story, parts, own, self.name), WHO, "its features are in")
+            self.board.note(n, WHO, GATHERED, "", {"parts": numbers, "own": own})
+            way = (State.IDEA, State.SHAPING, State.READY, State.BUILDING)
+            if story.state in way:
+                for state in (*way[way.index(story.state) + 1 :], State.CHECKING):
+                    self.board.move(n, state, WHO, "its features are in")
+            elif story.state is not State.CHECKING:
+                self.board.move(n, State.CHECKING, WHO, "more features are in")
+            self.board.happened(n, WHO, Worked(commit, building=True), "its features are in")
+        self.say(f"{self.name(n)}: all features are in, so the whole is checked and reviewed")
+        return True
+
     def _end_epics(self) -> bool:
         """Those that afk made, when all their parts have ended."""
         tickets, ended = self.board.tickets(), False
@@ -1468,7 +1607,8 @@ class Loop:
         events = self.board.events(n)
         asked = _to_settle(events)
         past = [f"{e.at} {e.who}: {e.what} {e.why[:300]}" for e in events][-40:]
-        may_split, has = not self._is_a_part(ticket), [c.id for c in ticket.criteria]
+        may_split = not self._is_a_part(ticket) and ticket.kind is not Kind.STORY
+        has = [c.id for c in ticket.criteria]
         text = prompts.ticket_text(ticket, self.name(n))
         text += prompts.product(self.board.brief())
         prompt = prompts.decide(text, step.reason, past, asked, may_split=may_split)
@@ -1521,7 +1661,7 @@ class Loop:
 
     def _merge(self, ticket: Ticket, s: Situation) -> Work:
         n = ticket.number
-        if why := why_not(Act.MERGE, self.place):
+        if n not in self.stories and (why := why_not(Act.MERGE, self.place)):
             assert s.record.allowed, why  # noqa: S101  the planner has asked
         commit, words = s.record.commit, self._words(self.board.events(n), s.record.commit)
 
@@ -1546,7 +1686,7 @@ class Loop:
     def _merge_it(self, ticket: Ticket, commit: str, words: Sequence[Word]) -> str:
         """The commit in the base branch. Empty: the base branch has moved."""
         n, title = ticket.number, self._title(ticket)
-        if not self.forge:
+        if not self.forge or n in self.stories:
             return self.work.merge(n, title)
         number = self._publish(self.forge, ticket, commit)
         if not self.work.merged(n):
@@ -1562,7 +1702,9 @@ class Loop:
     def _merged(self, n: int, commit: str) -> None:
         self.board.note(n, WHO, MERGED, "", {"commit": commit})
         self._stale = {d.ticket for d in self.board.decisions() if d.ticket and self._waits(d)}
-        self.board.move(n, State.VERIFYING, WHO, f"merged as {commit[:10]}")
+        story = self.stories.get(n)
+        how = f"joined {self.name(story)}" if story else "merged"
+        self.board.move(n, State.VERIFYING, WHO, f"{how} as {commit[:10]}")
 
     def _moved(self, n: int, commit: str) -> None:
         event = BranchMoved(commit, same_change=True) if commit else BaseConflict()

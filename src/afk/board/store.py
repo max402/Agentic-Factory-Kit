@@ -479,6 +479,14 @@ class Board:
                 raise BoardError(f"parts are open: {', '.join(map(str, still))}")
             self._save(old, replace(old, state=State.DONE), "moved", who, why)
 
+    def drop_from_story(self, number: int, who: str, why: str) -> None:
+        """A feature that waits in the branch of a dropped story was never merged."""
+        with self.write():
+            old = self.ticket(number)
+            if old.state is not State.VERIFYING or old.part_of is None:
+                raise BoardError(f"{number} does not wait for a story")
+            self._save(old, replace(old, state=State.CANCELLED), "moved", who, why)
+
     def place(self, ticket: Ticket, who: str, why: str) -> list[str]:
         """Sets every field, whatever the state was, but no link. For the import only."""
         with self.write():
@@ -498,8 +506,10 @@ class Board:
             if number == other:
                 raise BoardError("a ticket cannot be linked to itself")
             if kind is Link.PART_OF:
-                if tickets[other].kind is not Kind.EPIC:
-                    raise BoardError(f"{other} is no epic")
+                if tickets[other].kind not in (Kind.EPIC, Kind.STORY):
+                    raise BoardError(f"{other} is no epic and no story")
+                if tickets[other].kind is Kind.STORY and tickets[number].kind is Kind.STORY:
+                    raise BoardError("a story cannot be a part of a story")
                 _refuse_circle(tickets, number, other)
             if kind is Link.BLOCKED_BY and number in {other, *waits_for(tickets, other)}:
                 raise BoardError(f"{other} waits for {number} already, so neither could start")

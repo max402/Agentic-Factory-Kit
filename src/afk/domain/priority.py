@@ -29,7 +29,9 @@ def ready_queue(tickets: Mapping[int, Ticket]) -> list[Ticket]:
         (
             t
             for t in tickets.values()
-            if t.state is State.READY and t.kind is not Kind.EPIC and not open_blockers(t, tickets)
+            if t.state is State.READY
+            and t.kind not in (Kind.EPIC, Kind.STORY)
+            and not open_blockers(t, tickets)
         ),
         key=queue_key,
     )

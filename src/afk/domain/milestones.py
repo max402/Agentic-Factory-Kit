@@ -47,7 +47,7 @@ def _ends(epic: int, tickets: Mapping[int, Ticket], parts: Mapping[int, list[int
             continue
         seen.add(n)
         todo += parts.get(n, [])
-        if tickets[n].kind is not Kind.EPIC:
+        if tickets[n].kind not in (Kind.EPIC, Kind.STORY):
             found.append(tickets[n])
     return [t for t in found if t.state not in {State.CANCELLED, State.DUPLICATE}]
 

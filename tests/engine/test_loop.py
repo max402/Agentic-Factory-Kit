@@ -58,6 +58,7 @@ class Outside:
     merges: list[int] = field(default_factory=list)
     risky: set[int] = field(default_factory=set)
     kills: int = 0
+    onto: dict[int, int] = field(default_factory=dict)  # feature -> story
 
     def may_die(self) -> None:
         if self.luck.random() < self.kill:

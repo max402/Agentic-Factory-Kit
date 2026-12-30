@@ -1,6 +1,7 @@
 """The loop with real git and a made-up GitHub."""
 
 import json
+import re
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -8,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from afk.board.store import Board
+from afk.board.store import Board, Link
 from afk.domain.history import Ci
 from afk.domain.lifecycle import Role, State
-from afk.domain.tickets import Lane
+from afk.domain.tickets import Kind, Lane, Ticket
 from afk.domain.undo import Place
 from afk.engine import owner
 from afk.engine.checks import Checked
@@ -56,8 +57,9 @@ class Team:
             state = "open" if bad else "resolved"
             cause = {"cause": "C1", "state": state, "blocking": True, "text": "it is wrong"}
             status = "fail" if bad else "pass"
+            ids = sorted({w[:-1] for w in task.prompt.split() if re.fullmatch(r"AC\d+:", w)})
             answer |= {
-                "criteria": [{"id": "AC1", "status": status, "evidence": "a:1"}],
+                "criteria": [{"id": i, "status": status, "evidence": "a:1"} for i in ids],
                 "findings": [cause] if bad or known else [],
             }
         agent = SENIOR if task.role is not Role.DEV else DEV
@@ -259,3 +261,14 @@ def test_a_conflict_before_ci_has_started_is_settled(world: World) -> None:
     assert conflicts == [True]
     assert world.now < 600
     assert len(world.github.pulls) == 1
+
+
+def test_a_story_is_one_pull_request(world: World) -> None:
+    top = world.board.add(Ticket(0, "Prices", Kind.STORY, story="As a buyer I see prices."), "me")
+    parts = [world.add(n, lane=Lane.STANDARD) for n in (1, 2)]
+    for n in parts:
+        world.board.link(n, Link.PART_OF, top, "me")
+    world.run()
+    assert [world.board.ticket(n).state for n in (top, *parts)] == [State.DONE] * 3
+    assert [p["branch"] for p in world.github.pulls] == [f"afk/{top}"]
+    assert world.merged_in_base() == [f"SHOP-{top}: Prices (#1)"]

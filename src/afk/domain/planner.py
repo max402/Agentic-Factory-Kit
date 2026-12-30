@@ -88,6 +88,7 @@ class Situation:
     open_blockers: tuple[int, ...] = ()
     open_question: str = ""
     tasks_left: int = 0  # of a ticket that is built task by task
+    in_story: bool = False  # a feature of a story: no review of its own, see `stories`
     # What makes the merge impossible to undo, see `undo`. Then the owner decides about it.
     cannot_undo: str = ""
     # From the project's configuration.
@@ -122,6 +123,7 @@ def next_step(s: Situation) -> Step:
         _sent_back,
         _known_repair,
         _ci,
+        _into_the_story,
         _accepted,
         _before_the_first_review,
         _next_task,
@@ -217,6 +219,19 @@ def _ci(s: Situation) -> Step | None:
     if s.ci is Ci.ENVIRONMENT:
         return _wait(Waiting.ENVIRONMENT, "the CI system failed, not the change")
     return None
+
+
+def _into_the_story(s: Situation) -> Step | None:
+    """A feature of a story is not reviewed. Once its checks pass, it joins the others."""
+    if not s.in_story or s.tasks_left:
+        return None
+    if s.ci is not Ci.FAILED:
+        return Step(Action.MERGE, "it joins its story, which is reviewed as a whole")
+    if s.record.repairs_before_review < MAX_REPAIRS_BEFORE_REVIEW:
+        n = s.record.repairs_before_review + 1
+        return Step(Action.REPAIR, f"its checks are red ({n} of {MAX_REPAIRS_BEFORE_REVIEW})")
+    why = "its checks are still red after two repairs"
+    return Step(Action.SENIOR_ATTEMPT, why) if senior_available(s) else _stuck(s, why)
 
 
 def _accepted(s: Situation) -> Step | None:

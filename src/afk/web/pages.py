@@ -561,7 +561,9 @@ def _card(c: Card, around: Around) -> Html:
 
 def ticket(around: Around, s: TicketScreen) -> list[Part]:
     t, key, now = s.ticket, around.project.key, around.now
-    kind = {Kind.BUG: "Bug", Kind.EPIC: "Group of tickets"}.get(t.kind, "Ticket")
+    kind = {Kind.BUG: "Bug", Kind.EPIC: "Group of tickets", Kind.STORY: "Story"}.get(
+        t.kind, "Ticket"
+    )
     wide = [
         el("p", f"{kind} {around.name(t.number)}", class_="quiet"),
         el("h1", t.title),

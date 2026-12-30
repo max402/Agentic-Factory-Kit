@@ -183,7 +183,11 @@ def face(ticket: Ticket, blockers: Iterable[str], built: Collection[str] = ()) -
         ("Out of scope", _points(ticket.out_of_scope)),
         ("Dependencies", _points([f"Blocked by {b}" for b in blockers])),
     ]
-    labels = {"epic": ticket.kind is Kind.EPIC, "parked": ticket.state is State.PARKED}
+    labels = {
+        "epic": ticket.kind is Kind.EPIC,
+        "story": ticket.kind is Kind.STORY,
+        "parked": ticket.state is State.PARKED,
+    }
     return Face(
         ticket.title,
         "\n\n".join(f"## {title}\n{text}" for title, text in parts if text),

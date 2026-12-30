@@ -57,6 +57,15 @@ def ticket_text(ticket: Ticket, name: str) -> str:
     return "\n".join(lines)
 
 
+WHOLE_STORY = """
+
+## A whole story
+
+The change holds several features that were built one by one and have not been reviewed yet. Judge
+each against its criteria, and look hardest at how they fit together: the same thing built twice,
+names and data that differ, a flow that breaks between two features."""
+
+
 def product(brief: str) -> str:
     """For those who decide what is built and how. It ends a prompt's ticket."""
     if not brief:

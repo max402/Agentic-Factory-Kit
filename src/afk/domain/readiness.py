@@ -52,6 +52,8 @@ def readiness_problems(
     """
     if ticket.kind is Kind.EPIC:
         return ["an epic is not built itself, its tickets are"]
+    if ticket.kind is Kind.STORY:  # its features are what has to be ready
+        return []
     out = []
     if len(ticket.story.strip()) < _SHORTEST_STORY:
         out.append("the goal is missing")

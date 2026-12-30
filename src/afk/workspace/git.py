@@ -15,8 +15,9 @@ from pathlib import Path
 from threading import RLock
 
 NAME, MAIL = "afk", "afk@localhost"
-REMOTE = ("fetch", "push")
+REMOTE = ("fetch", "push", "ls-remote")
 MOST_LINES = 4000  # of a diff that an agent gets to read at once
+STORY_SIZE = 4  # features, for the diff of a story
 
 
 class GitError(RuntimeError):
@@ -49,6 +50,8 @@ class Workspace:
     login: Callable[[], Mapping[str, str]] = dict
     # All checkouts share one git folder, and git does not wait for itself.
     alone: RLock = field(default_factory=RLock, compare=False)
+    # ticket -> the story whose branch it is made from and merged into, instead of the base branch.
+    onto: dict[int, int] = field(default_factory=dict, compare=False)
 
     def path(self, ticket: int) -> Path:
         return self.folder / str(ticket)
@@ -57,9 +60,13 @@ class Workspace:
     def branch(ticket: int) -> str:
         return f"afk/{ticket}"
 
-    @property
-    def remote_base(self) -> str:
-        return f"refs/remotes/origin/{self.base}"
+    def base_of(self, ticket: int) -> str:
+        """The branch that the ticket's is made from and merged into."""
+        story = self.onto.get(ticket)
+        return self.branch(story) if story else self.base
+
+    def target(self, ticket: int) -> str:
+        return _remote(self.base_of(ticket))
 
     # ------------------------------------------------------------------------- a checkout
 
@@ -71,6 +78,8 @@ class Workspace:
     def _prepare(self, ticket: int) -> Path:
         path = self.path(ticket)
         self.fetch()
+        if story := self.onto.get(ticket):
+            self._open_story(story)
         self._clear_half_made(path)
         if (path / ".git").exists():
             return path
@@ -78,9 +87,49 @@ class Workspace:
         self._git(self.main, "worktree", "prune")
         branch = self.branch(ticket)
         known = self._ask(self.main, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")
-        start = [branch] if known else ["--no-track", "-b", branch, self.remote_base]
+        start = [branch] if known else ["--no-track", "-b", branch, self.target(ticket)]
         self._git(self.main, "worktree", "add", str(path), *start)
         return path
+
+    def _open_story(self, story: int) -> None:
+        """The story's branch on the remote, with the newest base branch as far as that fits."""
+        branch = self.branch(story)
+        ref, base = _remote(branch), _remote(self.base)
+        if not self._git(self.main, "ls-remote", "origin", f"refs/heads/{branch}"):
+            self._git(self.main, "push", "-q", "origin", f"{base}:refs/heads/{branch}")
+        self._fetch(branch)
+        # With a checkout of its own, only that one may move the branch.
+        if self.path(story).exists() or self._is_in(base, ref):
+            return
+        if self._is_in(ref, base):
+            new = self._git(self.main, "rev-parse", base)
+        else:
+            done = self._run(self.main, ("merge-tree", "--write-tree", ref, base))
+            if done.returncode:  # settled when the story is merged
+                return
+            tree = done.stdout.split()[0]
+            words = f"Merge {self.base} into {branch}"
+            new = self._git(self.main, "commit-tree", tree, "-p", ref, "-p", base, "-m", words)
+        self._git(self.main, "push", "-q", "origin", f"{new}:refs/heads/{branch}")
+        self._fetch(branch)
+
+    def take_in_story(self, story: int) -> str:
+        """The story's checkout with all that its features have brought. Returns its commit."""
+        with self.alone:
+            branch = self.branch(story)
+            self.fetch()
+            self._fetch(branch)
+            path = self.path(story)
+            if not path.exists():
+                if not self._ask(self.main, "rev-parse", "--verify", "-q", f"refs/heads/{branch}"):
+                    self._git(self.main, "branch", "--no-track", branch, _remote(branch))
+                self._prepare(story)
+            words = f"Take the features into {branch}"
+            done = self._run(path, ("merge", "-q", "--no-edit", "-m", words, _remote(branch)))
+            if done.returncode:
+                self._run(path, ("merge", "--abort"))
+                raise GitError(f"the features do not fit the story: {done.stderr.strip()[:300]}")
+            return self.head(story)
 
     @staticmethod
     def _clear_half_made(path: Path) -> None:
@@ -102,11 +151,19 @@ class Workspace:
         remote = self._ask(self.main, "remote", "get-url", "--push", "origin")
         return bool(remote) and (self.main / remote).is_dir()
 
-    def fetch(self) -> None:
+    def fetch(self, ticket: int = 0) -> None:
+        self._fetch(self.base)
+        if ticket in self.onto:
+            self._fetch(self.base_of(ticket))
+
+    def _fetch(self, branch: str) -> None:
         # With the target, because a checkout that was cloned otherwise may not map it.
-        refs = f"+refs/heads/{self.base}:{self.remote_base}"
+        refs = f"+refs/heads/{branch}:{_remote(branch)}"
         with self.alone:
             self._git(self.main, "fetch", "-q", "origin", refs)
+
+    def _is_in(self, old: str, new: str) -> bool:
+        return self._run(self.main, ("merge-base", "--is-ancestor", old, new)).returncode == 0
 
     def remove(self, ticket: int) -> bool:
         """False: it holds work that is nowhere else, so it stays."""
@@ -158,17 +215,18 @@ class Workspace:
 
     def started(self, ticket: int) -> bool:
         """There is a commit that the base branch does not have."""
-        ahead = self._git(self.path(ticket), "rev-list", "--count", f"{self.remote_base}..HEAD")
+        span = f"{self.target(ticket)}..HEAD"
+        ahead = self._git(self.path(ticket), "rev-list", "--count", span)
         return ahead != "0"
 
     def dirty(self, ticket: int) -> bool:
         return bool(self._git(self.path(ticket), "status", "--porcelain"))
 
     def merged(self, ticket: int) -> bool:
-        return self._is_part(ticket, "HEAD", self.remote_base)
+        return self._is_part(ticket, "HEAD", self.target(ticket))
 
     def up_to_date(self, ticket: int) -> bool:
-        return self._is_part(ticket, self.remote_base, "HEAD")
+        return self._is_part(ticket, self.target(ticket), "HEAD")
 
     def _is_part(self, ticket: int, old: str, new: str) -> bool:
         command = ("merge-base", "--is-ancestor", old, new)
@@ -186,7 +244,7 @@ class Workspace:
         `only`: these files, because the base branch may have been merged in with others.
         """
         path = self.path(ticket)
-        span = f"{since}..HEAD" if since else f"{self.remote_base}...HEAD"
+        span = f"{since}..HEAD" if since else f"{self.target(ticket)}...HEAD"
         paths = ("--", *(f":(top,literal){name}" for name in only)) if only else ()
         text = self._git(path, "diff", "--no-ext-diff", "--no-renames", span, *paths)
         files: dict[str, str] = {}
@@ -201,9 +259,10 @@ class Workspace:
                 )
         count = sum(len(rows.splitlines()) for rows in files.values())
         shown = text.splitlines()
-        if len(shown) > MOST_LINES:
-            more = len(shown) - MOST_LINES
-            shown = [*shown[:MOST_LINES], f"[{more} more lines; read the files]"]
+        # A story is several features.
+        most = MOST_LINES * (STORY_SIZE if ticket in self.onto.values() else 1)
+        if len(shown) > most:
+            shown = [*shown[:most], f"[{len(shown) - most} more lines; read the files]"]
         return Change(files, count, "\n".join(shown))
 
     # ----------------------------------------------------------------------------- writing
@@ -224,7 +283,7 @@ class Workspace:
 
     def conflicts(self, ticket: int) -> bool:
         """Whether the newest base branch cannot be merged into the ticket's. Changes nothing."""
-        both = (self.remote_base, self.branch(ticket))
+        both = (self.target(ticket), self.branch(ticket))
         done = self._run(self.path(ticket), ("merge-tree", "--write-tree", *both))
         if done.returncode > 1:
             raise GitError(done.stderr.strip()[:500])
@@ -238,8 +297,8 @@ class Workspace:
         path = self.path(ticket)
         if self._ask(path, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
             return ""  # left from before a crash
-        words = f"Merge {self.base} into {self.branch(ticket)}"
-        done = self._run(path, ("merge", "-q", "--no-edit", "-m", words, self.remote_base))
+        words = f"Merge {self.base_of(ticket)} into {self.branch(ticket)}"
+        done = self._run(path, ("merge", "-q", "--no-edit", "-m", words, self.target(ticket)))
         if done.returncode == 0:
             return self.head(ticket)
         if not self._ask(path, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
@@ -263,15 +322,16 @@ class Workspace:
 
     def _merge(self, ticket: int, message: str) -> str:
         path = self.path(ticket)
-        self.fetch()
+        self.fetch(ticket)
+        base, target = self.base_of(ticket), self.target(ticket)
         if self.merged(ticket):
-            return self._git(path, "rev-parse", self.remote_base)
+            return self._git(path, "rev-parse", target)
         if not self.up_to_date(ticket):
             return ""
-        parents = ("-p", self.remote_base, "-p", "HEAD")
+        parents = ("-p", target, "-p", "HEAD")
         made = self._git(path, "commit-tree", "HEAD^{tree}", *parents, "-m", message)
-        pushed = self._run(path, ("push", "-q", "origin", f"{made}:refs/heads/{self.base}"))
-        self.fetch()
+        pushed = self._run(path, ("push", "-q", "origin", f"{made}:refs/heads/{base}"))
+        self.fetch(ticket)
         if pushed.returncode and not self.merged(ticket):
             if not self.up_to_date(ticket):
                 return ""
@@ -306,6 +366,10 @@ class Workspace:
             env=_env(os.environ, self.login() if command[0] in REMOTE else {}),
             cwd=folder,
         )
+
+
+def _remote(branch: str) -> str:
+    return f"refs/remotes/origin/{branch}"
 
 
 def tracked(checkout: Path) -> list[str]:

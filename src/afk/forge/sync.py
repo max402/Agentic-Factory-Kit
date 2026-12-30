@@ -60,7 +60,7 @@ def import_issues(board: Board, issues: Sequence[Issue], levels: Mapping[str, in
         _agree(board, {numbers[i.number]: i for i in issues if numbers[i.number] not in own})
         for ticket in board.tickets().values():
             report.states[ticket.state] = report.states.get(ticket.state, 0) + 1
-            if ticket.state is State.SHAPING and ticket.kind is not Kind.EPIC:
+            if ticket.state is State.SHAPING and ticket.kind not in (Kind.EPIC, Kind.STORY):
                 report.not_ready[ticket.number] = why_not_ready(ticket)
     return report
 
@@ -92,7 +92,7 @@ def _taken(issue: Issue, ticket: Ticket, *, begun: bool) -> State:
         # A merge of afk closes the issue as well, before the ticket is done.
         ours = ticket.state in {State.MERGING, State.VERIFYING}
         return ticket.state if ours else State.PARKED
-    if begun or ticket.kind is Kind.EPIC:
+    if begun or ticket.kind in (Kind.EPIC, Kind.STORY):
         return ticket.state
     has_pull = "OPEN" in {state for _, state in issue.pulls}
     if has_pull and ticket.state in {State.IDEA, State.SHAPING, State.READY}:
@@ -172,7 +172,7 @@ def _ticket(issue: Issue, levels: Mapping[str, int]) -> tuple[Ticket, list[str]]
     ticket = Ticket(
         0,
         issue.title,
-        Kind.EPIC if "epic" in issue.labels else Kind.FEATURE,
+        next((k for k in (Kind.EPIC, Kind.STORY) if k in issue.labels), Kind.FEATURE),
         waiting=waiting,
         level=max((levels[x] for x in issue.labels if x in levels), default=None),
         **parsed.fields,  # type: ignore[arg-type]

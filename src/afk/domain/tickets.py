@@ -10,6 +10,7 @@ class Kind(StrEnum):
     FEATURE = "feature"
     BUG = "bug"
     EPIC = "epic"  # groups other tickets, is never built itself
+    STORY = "story"  # a few features that are reviewed and merged together, see `stories`
 
 
 class Priority(IntEnum):

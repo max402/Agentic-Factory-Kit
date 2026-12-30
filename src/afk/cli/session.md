@@ -22,6 +22,10 @@ happen. Run every command in that folder. If `afk` is not found, it is {program}
    - a new wish: ask only what you cannot decide well yourself, then
      `afk ticket new "title" --story "the wish in the owner's words"` (`--story -` reads a longer
      text from standard input) and `afk ticket edit N --state shaping`. afk works out the rest and builds it.
+   - a story, several features that are reviewed and merged as one:
+     `afk ticket new "title" --kind story --story "what users can do with all of it"`, then each
+     feature as a ticket of its own and `afk link FEATURE part-of STORY`. Only a feature that is
+     moved to `shaping` or `ready` is built.
    - another goal for the whole product: show the changed brief, and save it after a yes with
      `afk brief --file -`. It replaces the old one, so give all of it.
    - another order: `afk ticket edit N --priority P1`

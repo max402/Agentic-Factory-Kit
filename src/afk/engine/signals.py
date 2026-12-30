@@ -154,7 +154,11 @@ def _stands(everything: Sequence[Entry], tickets: Mapping[int, Ticket], now: flo
             1, (n,), (f"{t.state}, {t.waiting}".rstrip(", "),),
         )
         for n, t in tickets.items()
-        if t.state not in RESTS and t.kind is not Kind.EPIC and n in last and now - last[n] > STANDS
+        if t.state not in RESTS
+        and t.kind is not Kind.EPIC
+        and not (t.kind is Kind.STORY and t.state is State.READY)
+        and n in last
+        and now - last[n] > STANDS
     ]  # fmt: skip
 
 
