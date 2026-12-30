@@ -261,3 +261,10 @@ def test_a_writer_that_stops_early_is_asked_once_more(board: Board, tmp_path: Pa
     assert "Now I'll write the tests." in writers[1]
     assert board.ticket(n).state is State.DONE
     assert not [d for d in board.decisions() if d.state == "waiting"]
+
+
+def test_the_reviewer_hears_about_the_named_tests(board: Board, tmp_path: Path) -> None:
+    ws, team = practice(tmp_path), Team()
+    board.add(ticket(1, lane=Lane.STANDARD), "me")
+    run(loop_of(board, ws, team, tmp_path))
+    assert "The tests that the criteria name:\n- AC1 [ci] " in team.reviews()[0]

@@ -51,7 +51,14 @@ from afk.domain.planner import (
     senior_available,
 )
 from afk.domain.priority import open_blockers, queue_key, settle_priorities, waits_for
-from afk.domain.proofs import lacks_only_proofs, proof_problems, required_profiles
+from afk.domain.proofs import (
+    CiJob,
+    evidence_lines,
+    lacks_only_proofs,
+    log_job,
+    proof_problems,
+    required_profiles,
+)
 from afk.domain.review import (
     Status,
     Verdict,
@@ -144,6 +151,7 @@ class Forge(Protocol):
     def ci(self, commit: str) -> tuple[Ci, str]: ...
     def merge(self, number: int, commit: str, title: str, *, keep: bool = False) -> str: ...
     def proven(self, check: str, commit: str) -> tuple[bool | None, str]: ...
+    def jobs(self, commit: str) -> list[CiJob]: ...
     def base_ci(self) -> BaseCi: ...
     def withdraw(self, branch: str) -> int: ...
 
@@ -1282,6 +1290,7 @@ class Loop:
         def work() -> Apply:
             try:
                 path = self.work.settle(n, record.commit, logs / LEFT_OVER)
+                checks = output + self._named_tests(ticket, record.commit, output)
                 change = self.work.change(n)
                 text = prompts.ticket_text(ticket, self.name(n))
                 if ticket.kind is Kind.STORY:
@@ -1289,10 +1298,10 @@ class Loop:
                 if last and last != record.commit and before:
                     repaired = self.work.change(n, since=last, only=change.files).text
                     prompt = prompts.review_again(
-                        text, repaired, change.files, output, listed, before
+                        text, repaired, change.files, checks, listed, before
                     )
                 else:
-                    prompt = prompts.review(text, change.text, output, listed)
+                    prompt = prompts.review(text, change.text, checks, listed)
                 prompt += prompts.unusable(wrong_before)
             except BaseException:
                 turn[1].set()
@@ -1312,6 +1321,16 @@ class Loop:
             return lambda: self._reviewed(ticket, s, done, review, authors)
 
         return work
+
+    def _named_tests(self, ticket: Ticket, commit: str, output: str) -> str:
+        """What CI and the own checks show about each test that a criterion names."""
+        named = [c for c in ticket.criteria if c.proof and c.proof.method is Method.CI]
+        if not named:
+            return ""
+        jobs = [log_job("the project's checks", "", output)]
+        if self.forge and ticket.number not in self.stories:
+            jobs += self.forge.jobs(commit)
+        return "\n\nThe tests that the criteria name:\n" + "\n".join(evidence_lines(named, jobs))
 
     def _reviewed(
         self,

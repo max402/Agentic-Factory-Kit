@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from afk.domain.base import BaseCi
 from afk.domain.history import Ci
-from afk.domain.proofs import CiJob, WorkflowRun, after_merge_result
+from afk.domain.proofs import CiJob, WorkflowRun, after_merge_result, log_job
 from afk.domain.review import Word
 from afk.domain.tickets import Ticket
 from afk.forge.app import Call, NotFoundError, RefusedError
@@ -124,6 +124,22 @@ class Pulls:
                     )
             return Ci.ENVIRONMENT, ", ".join(f"{r['name']}: {r['conclusion']}" for r in odd)
         return Ci.GREEN, "\n".join(f"{r['name']}: {r['conclusion']}" for r in ended)
+
+    def jobs(self, commit: str) -> list[CiJob]:
+        """The jobs of the commit's CI runs, with the tests that their logs name."""
+        path = f"/actions/runs?head_sha={commit}&per_page=100"
+        found = list[CiJob]()
+        for run in self.writer("GET", self._at(path), None)["workflow_runs"]:
+            jobs = self.writer(
+                "GET", self._at(f"/actions/runs/{run['id']}/jobs?per_page=100"), None
+            )
+            for job in jobs["jobs"]:
+                try:
+                    log = str(self.writer("GET", self._at(f"/actions/jobs/{job['id']}/logs"), None))
+                except NotFoundError:
+                    log = ""
+                found.append(log_job(job["name"], job["conclusion"] or "", log))
+        return found
 
     def base_ci(self) -> BaseCi:
         """The newest run of each workflow that a push to the base branch has started."""

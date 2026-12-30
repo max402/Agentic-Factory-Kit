@@ -58,6 +58,60 @@ class WorkflowRun:
     url: str = ""
 
 
+# A test tool that names its tests in the log, and how that line ends up.
+_LOG_CASES = tuple(
+    (re.compile(pattern), outcome)
+    for pattern, outcome in (
+        # Swift Testing
+        (r"[✔✓]\s+Test\s+(.+?)\s+passed\b.*", Outcome.PASSED),
+        (r"[✘✗×]\s+Test\s+(.+?)\s+(?:failed|recorded an issue)\b.*", Outcome.FAILED),  # noqa: RUF001
+        (r"\S\s+Test\s+(.+?)\s+skipped\b.*", Outcome.SKIPPED),
+        # XCTest
+        (r"Test Case '-?\[?([^']+?)\]?' passed\b.*", Outcome.PASSED),
+        (r"Test Case '-?\[?([^']+?)\]?' failed\b.*", Outcome.FAILED),
+        # Gradle
+        (r"(\S.*? > .+?)\s+PASSED", Outcome.PASSED),
+        (r"(\S.*? > .+?)\s+FAILED", Outcome.FAILED),
+        (r"(\S.*? > .+?)\s+SKIPPED", Outcome.SKIPPED),
+        # pytest -v
+        (r"(\S+::\S+) PASSED\b.*", Outcome.PASSED),
+        (r"(\S+::\S+) (?:FAILED|ERROR)\b.*", Outcome.FAILED),
+        (r"(\S+::\S+) SKIPPED\b.*", Outcome.SKIPPED),
+        # unittest -v
+        (r"(\w+ \([\w.]+\)).*? \.\.\. ok", Outcome.PASSED),
+        (r"(\w+ \([\w.]+\)).*? \.\.\. (?:FAIL|ERROR)", Outcome.FAILED),
+        # node --test
+        (r"✔\s+(.+?)\s+\([\d.]+m?s\)", Outcome.PASSED),
+        (r"✖\s+(.+?)\s+\([\d.]+m?s\)", Outcome.FAILED),
+        # Playwright, list reporter; a skipped case has no time
+        (r"✓\s+\d+\s+(.+? › .+?)\s+\([\d.]+(?:ms|s|m|h)\)", Outcome.PASSED),  # noqa: RUF001
+        (r"[✘✗x]\s+\d+\s+(.+? › .+?)\s+\([\d.]+(?:ms|s|m|h)\)", Outcome.FAILED),  # noqa: RUF001
+        (r"-\s+\d+\s+(\S.*? › .+)", Outcome.SKIPPED),  # noqa: RUF001
+    )
+)
+# GitHub puts the time before each line, and colours get into logs.
+_LOG_PREFIX = re.compile("^\ufeff?(?:\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z\\s)?")
+_COLOUR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_RESULT_WORD = re.compile(r"\b(pass(ed)?|fail(ed|ure)?|skip(ped)?|ok|error)\b", re.IGNORECASE)
+
+
+def log_job(name: str, conclusion: str, log: str) -> CiJob:
+    """A job with what its log says about single tests. A test that failed once stays failed."""
+    cases: dict[str, Outcome] = {}
+    lines = list[str]()
+    for raw in log.splitlines():
+        line = _LOG_PREFIX.sub("", _COLOUR.sub("", raw)).strip()
+        for pattern, outcome in _LOG_CASES:
+            if found := pattern.fullmatch(line):
+                if cases.get(found.group(1)) is not Outcome.FAILED:
+                    cases[found.group(1)] = outcome
+                break
+        else:
+            if _RESULT_WORD.search(line):
+                lines.append(line[:400])
+    return CiJob(name, conclusion, tuple(CiCase(*c) for c in cases.items()), tuple(lines))
+
+
 def proof_problems(criteria: Iterable[Criterion], profiles: Collection[str] = ()) -> list[str]:
     """What is wrong with the declared proofs; empty when every criterion has a usable one."""
     out = []

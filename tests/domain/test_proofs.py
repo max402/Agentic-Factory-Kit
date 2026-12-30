@@ -7,6 +7,7 @@ from afk.domain.proofs import (
     WorkflowRun,
     after_merge_result,
     evidence_lines,
+    log_job,
     look_up,
     needs_care,
     proof_problems,
@@ -155,3 +156,23 @@ def test_the_reviewer_gets_one_line_for_each_declared_proof() -> None:
     assert "not now" in line(Proof(Method.AFTER_MERGE, "run push"))
     assert line(Proof(Method.DIFF)).startswith("- AC1 [diff] judge it")
     assert evidence_lines([Criterion("AC1", "x")]) == []
+
+
+def test_a_log_names_its_tests_and_how_they_ended() -> None:
+    log = (
+        "2026-12-30T10:00:00.1Z tests/test_cart.py::test_adds PASSED [ 50%]\n"
+        "\x1b[32m✓\x1b[0m  1 cart.spec.mjs:27:3 › adds an item (268ms)\n"  # noqa: RUF001
+        "✘  2 cart.spec.mjs:40:3 › removes an item (1.2s)\n"  # noqa: RUF001
+        "✔ empties the cart (3.5ms)\n"
+        "test_total (test_cart.CartTest.test_total) ... ok\n"
+        "3 tests passed"
+    )
+    job = log_job("ci", "failure", log)
+    got = {c.id: c.outcome for c in job.cases}
+    assert got["tests/test_cart.py::test_adds"] is Outcome.PASSED
+    assert got["cart.spec.mjs:40:3 › removes an item"] is Outcome.FAILED  # noqa: RUF001
+    assert got["empties the cart"] is Outcome.PASSED
+    assert len(got) == 5
+    assert job.log_lines == ("3 tests passed",)
+    assert look_up("test_adds", [job])[0]
+    assert not look_up("removes an item", [job])[0]
