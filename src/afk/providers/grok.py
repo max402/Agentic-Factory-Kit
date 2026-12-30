@@ -16,6 +16,15 @@ from afk.providers.tool import Event, Job, Outcome, Reply, ToolError, ask, docum
 from afk.providers.tool import program as find_program
 
 READ = "Read,Grep,Glob"
+# What the owner set up for interactive sessions costs tokens in every call, so their skills, MCP
+# servers and hooks of other tools are left out. Memory is turned off in the command.
+_LEAN = {
+    f"GROK_{name}_ENABLED": "false"
+    for name in (
+        *(f"{app}_{part}" for app in ("CLAUDE", "CURSOR") for part in ("SKILLS", "MCPS", "HOOKS")),
+        "MANAGED_MCPS",
+    )
+}
 LENGTHS = {"daily": 86400, "weekly": 7 * 86400, "monthly": 30 * 86400}
 _LIMIT = re.compile(r"rate.?limit|quota|usage limit|\b429\b|too many requests", re.IGNORECASE)
 _AWAY = re.compile(r"network|connect|timed out|\b50[0-9]\b", re.IGNORECASE)
@@ -52,7 +61,7 @@ class Grok:
     ) -> dict[str, str]:
         if provider.url or provider.key_file:
             raise ToolError(f"{self.program} works only with its own sign-in")
-        return {}
+        return dict(_LEAN)
 
     def reply(self, events: Sequence[Event]) -> Reply:
         end = next((e for e in reversed(events) if e.get("type") in {"result", "error"}), None)

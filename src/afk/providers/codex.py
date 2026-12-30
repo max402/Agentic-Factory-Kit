@@ -32,6 +32,9 @@ class Codex:
     def command(self, job: Job, box: Box, program: str) -> list[str]:
         command = [program, "exec", "--json", "--ephemeral"]
         command += ["--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"]
+        # Memories, plugins and skills are for interactive sessions and cost tokens in every call.
+        command += ["--disable", "memories", "--disable", "plugins"]
+        command += ["-c", "skills.include_instructions=false"]
         command += [*_profile(box), "-c", 'approval_policy="never"', "-m", job.model]
         if job.effort:
             command += ["-c", f"model_reasoning_effort={json.dumps(job.effort)}"]

@@ -380,3 +380,8 @@ def test_a_run_that_forgets_too_much_is_stopped(tmp_path: Path, env: dict[str, s
         Outcome.TIMEOUT, "stopped: its conversation had to be summed up 3 times",
     )  # fmt: skip
     assert len(got.shortened) == 3
+
+
+def test_grok_starts_without_the_owners_skills_and_plugins() -> None:
+    said = TOOLS["grok"].access(Provider("g", "grok"), 0, None)
+    assert said["GROK_CLAUDE_SKILLS_ENABLED"] == said["GROK_MANAGED_MCPS_ENABLED"] == "false"
