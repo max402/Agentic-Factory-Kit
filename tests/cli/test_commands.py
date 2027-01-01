@@ -9,12 +9,12 @@ from pathlib import Path
 import pytest
 
 from afk.board.form import to_data
+from afk.cli import work
 from afk.cli.main import main
 from afk.config.machine import Machine
 from afk.domain.history import Ci
-from afk.engine import checks
 from afk.engine.checks import run_checks
-from afk.providers.box import SANDBOX, Box
+from afk.providers.box import SANDBOX
 from tests.cli.test_agents import CONFIG, shop
 from tests.engine.test_loop import ticket as made
 
@@ -23,7 +23,8 @@ Say = Callable[..., tuple[int, str, str]]
 
 
 @pytest.fixture
-def afk(shop: Path, capsys: pytest.CaptureFixture[str]) -> Say:
+def afk(shop: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> Say:
+    monkeypatch.setattr(work, "own_project", lambda: None)  # never the real one
     (shop / ".afk").mkdir()
     (shop / ".afk/config.toml").write_text(CONFIG, encoding="utf-8")
 
@@ -125,11 +126,7 @@ def _brief_file(folder: Path) -> Path:
     return file
 
 
-def test_checks_stop_at_the_first_that_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(checks, "SANDBOX", Path("/bin/sh"))
-    monkeypatch.setattr(Box, "wrap", lambda _, command: list(command))
+def test_checks_stop_at_the_first_that_fails(tmp_path: Path) -> None:
     env = {"HOME": str(tmp_path / "home"), "PATH": "/usr/bin:/bin"}
     commands = ("echo one", "echo two; exit 3", "echo three")
     got = run_checks(Machine(), env, commands, 1, tmp_path, tmp_path / "logs")
@@ -150,7 +147,7 @@ def test_a_check_may_look_at_its_own_output(tmp_path: Path) -> None:
     work = tmp_path / "work"
     work.mkdir()
     look = f"{sys.executable} -I -c 'import os; os.fstat(1); print(\"seen\")'"
-    got = run_checks(Machine(), env, (look,), 1, work, logs)
+    got = run_checks(Machine(sandbox=True), env, (look,), 1, work, logs)
     assert (got.ci, "seen" in got.output) == (Ci.GREEN, True), got.output
 
 

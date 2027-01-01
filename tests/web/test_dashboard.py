@@ -322,6 +322,14 @@ def test_a_ticket_leads_to_what_its_agents_did(places: Path, port: int) -> None:
     )  # fmt: skip
     done = {"type": "command_execution", "command": "git log", "aggregated_output": "one commit"}
     leave_run(places, "6-review-0123abcd", {"type": "item.completed", "item": done})
+    shell = {"args": {"command": "ls"}, "result": {"success": {"stdout": "a.py"}}}
+    told = [
+        {"type": "tool_call", "subtype": s, "tool_call": {"shellToolCall": shell, "at": "1"}}
+        for s in ("started", "completed")
+    ]
+    leave_run(places, "6-repair-0123abcd", *told)
+    for words in ("shell: ls", "a.py"):
+        assert words in text(ask(port, "/run/6-repair-0123abcd")[1])
     assert 'href="/run/6-build-0123abcd"' in ask(port, "/ticket/6")[1]
     status, html, _ = ask(port, "/run/6-build-0123abcd")
     assert status == 200

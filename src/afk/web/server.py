@@ -60,7 +60,7 @@ class Site:
         found = re.fullmatch(r"/(decision|ticket|run)/([\w-]{1,80})", path)
         if found and found[1] != "run" and not re.fullmatch(r"\d{1,9}", found[2], re.ASCII):
             return None
-        if not found and path not in {p for p, _ in pages.SCREENS}:
+        if not found and path not in {p for p, _ in (*pages.SCREENS, pages.IMPROVEMENT)}:
             return None
         with self.look() as (board, around):
             title, here, inside = (
@@ -94,6 +94,9 @@ def _screen(
         return "Factory", path, pages.factory(around, screens.factory(board, around))
     if path == "/results":
         return "Results", path, pages.results(screens.results(board, around))
+    if path == pages.IMPROVEMENT[0]:
+        name = pages.IMPROVEMENT[1]
+        return name, path, pages.improvement(around, screens.looks(board, around))
     return "Today", path, pages.today(around, screens.today(board, around))
 
 

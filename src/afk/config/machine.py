@@ -59,7 +59,9 @@ class Machine:
     closed: tuple[str, ...] = ()
     writer: GithubApp | None = None
     reviewer: GithubApp | None = None
-    internet: bool = False  # agents that write, and the checks, may reach any host
+    # False: agents may do all that this user may. Then the machine itself should be the sandbox.
+    sandbox: bool = False
+    internet: bool = False  # in the sandbox: agents that write, and the checks, may reach any host
     update_itself: bool = False  # follow the base branch of afk's own code
 
     def private(self) -> tuple[str, ...]:
@@ -92,7 +94,8 @@ def load_machine(path: Path) -> Machine:
 
 def parse_machine(doc: Mapping[str, object]) -> Machine:
     known = {
-        "accepted_gaps", "closed", "github", "heavy_jobs", "internet", "providers", "update_itself",
+        "accepted_gaps", "closed", "github", "heavy_jobs", "internet", "providers", "sandbox",
+        "update_itself",
     }  # fmt: skip
     if unknown := doc.keys() - known:
         raise ConfigError(f"unknown settings: {', '.join(sorted(unknown))}")
@@ -103,6 +106,8 @@ def parse_machine(doc: Mapping[str, object]) -> Machine:
         raise ConfigError("update_itself must be true or false")
     if not isinstance(internet := doc.get("internet", False), bool):
         raise ConfigError("internet must be true or false")
+    if not isinstance(sandbox := doc.get("sandbox", False), bool):
+        raise ConfigError("sandbox must be true or false")
     if not isinstance(tables, dict):
         raise ConfigError("write a provider as [providers.NAME]")
     providers = {name: _provider(name, table) for name, table in tables.items()}
@@ -115,6 +120,7 @@ def parse_machine(doc: Mapping[str, object]) -> Machine:
         tuple(closed),
         writer,
         reviewer,
+        sandbox=sandbox,
         internet=internet,
         update_itself=update,
     )

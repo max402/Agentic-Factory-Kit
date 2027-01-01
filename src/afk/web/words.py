@@ -20,6 +20,7 @@ STATES = {
     State.DUPLICATE: "Covered by another ticket",
 }
 ACTIONS = {
+    "improve": "Looks at how afk ran",
     "shape": "Describes it",
     "build": "Builds it",
     "repair": "Repairs it",

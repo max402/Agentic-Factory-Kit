@@ -15,7 +15,17 @@ from afk.domain.staffing import Window
 from afk.providers import tool as tools
 from afk.providers.catalog import TOOLS, tool_of
 from afk.providers.prices import priced
-from afk.providers.tool import Job, Outcome, Reply, Request, ToolError, environment, run, served
+from afk.providers.tool import (
+    Job,
+    Outcome,
+    Reply,
+    Request,
+    ToolError,
+    environment,
+    gaps,
+    run,
+    served,
+)
 from tests.fakes import install, model_server
 
 NOW = datetime(2026, 12, 24, 0, 30, tzinfo=UTC).timestamp()
@@ -403,3 +413,26 @@ def test_claude_takes_skills_into_its_system_prompt(tmp_path: Path, writes: bool
     assert f"--append-system-prompt-file {page}" in command
     assert f"--add-dir {tmp_path / 'copies'}" in command
     assert page.read_text(encoding="utf-8") == "Look twice."
+
+
+@pytest.mark.parametrize("name", TOOLS)
+@pytest.mark.parametrize("writes", [False, True])
+def test_without_a_box_an_agent_is_asked_nothing_but_still_has_no_github(
+    tmp_path: Path, env: dict[str, str], name: str, writes: bool
+) -> None:
+    install(tmp_path / "bin", name, {"events": GOOD[name]})
+    job = a_job(tmp_path, writes=writes, free=True)
+    assert gaps(TOOLS[name], Provider(name, name), job, env) == {}
+    assert run(TOOLS[name], Provider(name, name), job, env).outcome is Outcome.OK
+    got = seen(job)
+    words = " ".join(got["args"])
+    free = {
+        "claude": "--allowedTools Read",
+        "codex": "--dangerously-bypass-approvals-and-sandbox",
+        "grok": "--always-approve",
+    }
+    assert free[name] in words
+    assert "sandbox-exec" not in words
+    if name != "codex":  # who only reads gets a shell, but nothing to edit files with
+        assert ("Read,Grep,Glob,Bash" in words) != writes
+    assert list(Path(got["env"]["GH_CONFIG_DIR"]).iterdir()) == []

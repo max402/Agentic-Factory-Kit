@@ -26,7 +26,7 @@ class Run:
 
 @dataclass(frozen=True)
 class Said:
-    what: str  # "says", "does" or "sees"
+    what: str  # "thinks", "says", "does" or "sees"
     text: str
 
 
@@ -75,6 +75,8 @@ def _said(line: str) -> Iterator[Said]:
     item, message = event.get("item"), event.get("message")
     if event.get("type") == "item.completed" and isinstance(item, dict):
         yield from _item(item)
+    elif event.get("type") == "tool_call" and isinstance(call := event.get("tool_call"), dict):
+        yield from _call(call, began=event.get("subtype") == "started")
     elif event.get("type") in {"assistant", "user"} and isinstance(message, dict):
         parts = message.get("content")
         for part in parts if isinstance(parts, list) else []:
@@ -83,7 +85,9 @@ def _said(line: str) -> Iterator[Said]:
 
 
 def _item(item: Mapping[str, Any]) -> Iterator[Said]:
-    if item.get("type") == "agent_message":
+    if item.get("type") == "reasoning":
+        yield from _one("thinks", item.get("text"))
+    elif item.get("type") == "agent_message":
         yield from _one("says", item.get("text"))
     elif item.get("type") == "command_execution":
         yield from _one("does", item.get("command"))
@@ -94,8 +98,24 @@ def _item(item: Mapping[str, Any]) -> Iterator[Said]:
         yield from _one("does", "changes " + ", ".join(named))
 
 
+def _call(call: Mapping[str, Any], *, began: bool) -> Iterator[Said]:
+    """One that is told twice: when it begins and, with its result, when it ends."""
+    name, about = next(((k, v) for k, v in call.items() if isinstance(v, dict)), ("", {}))
+    if began:
+        given = about.get("args") or about.get("arguments") or {}
+        told = given.get("command") if isinstance(given, dict) else given
+        name = str(about.get("name") or name.removesuffix("ToolCall"))
+        yield from _one("does", f"{name}: {told or json.dumps(given, ensure_ascii=False)}")
+        return
+    result = about.get("result")
+    good = result.get("success") if isinstance(result, dict) else None
+    yield from _one("sees", good.get("stdout") if isinstance(good, dict) else json.dumps(result))
+
+
 def _part(part: Mapping[str, Any]) -> Iterator[Said]:
-    if part.get("type") == "text":
+    if part.get("type") == "thinking":
+        yield from _one("thinks", part.get("thinking"))
+    elif part.get("type") == "text":
         yield from _one("says", part.get("text"))
     elif part.get("type") == "tool_use":
         given = part.get("input")

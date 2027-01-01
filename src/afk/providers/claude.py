@@ -20,10 +20,13 @@ from afk.providers.tool import program as find_program
 
 READ = "Read,Grep,Glob"
 WRITE = "Read,Edit,Write,Grep,Glob,Bash"
+LOOK = f"{READ},Bash"
 DENY = ",".join(
     f"Bash({c}:*)"
     for c in ("git push", "git worktree", "git config", "git credential", "gh", "security", "ssh")
 )
+# Without a box only what belongs to afk itself stays with afk.
+AFKS = ",".join(f"Bash({c}:*)" for c in ("git push", "git worktree", "git config"))
 _WINDOW = re.compile(
     r"^Current (session|week)(?: \(([^)]*)\))?: *([\d.]+)% used(?:.*?resets (.+))?$", re.MULTILINE
 )
@@ -66,8 +69,10 @@ class Claude:
         # Without the owner's settings, plugins, skills, servers and memory. The restricted mode
         # also keeps the file tools inside the folder. Nobody is there to answer a question.
         command = [program, "-p", "--output-format", "stream-json", "--verbose"]
-        command += ["--safe-mode", "--restricted", "--strict-mcp-config", "--permission-prompts"]
-        command += ["none", "--no-session-persistence", "--model", job.model]
+        command += ["--safe-mode", "--strict-mcp-config", "--no-session-persistence"]
+        command += ["--model", job.model]
+        if not box.free:
+            command += ["--restricted", "--permission-prompts", "none"]
         if job.effort:
             command += ["--effort", job.effort]
         price = price_of(job.model)
@@ -80,6 +85,11 @@ class Claude:
             command += ["--append-system-prompt-file", str(page)]
         if job.reads:
             command += ["--add-dir", str(job.reads)]
+        if box.free:
+            # All of its tools are allowed by name. The mode that asks nothing at all is refused as
+            # long as commands must not see the secret, see `access`.
+            tools = WRITE if job.writes else LOOK
+            return [*command, "--tools", tools, "--allowedTools", tools, "--disallowedTools", AFKS]
         if not job.writes:
             return box.wrap([*command, "--tools", READ])
         command += ["--tools", WRITE, "--permission-mode", "acceptEdits"]

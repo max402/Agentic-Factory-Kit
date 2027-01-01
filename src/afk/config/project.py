@@ -27,6 +27,7 @@ KNOWN: dict[str, set[str] | None] = {
         "copy_tickets",
         "health_hours",
         "plans_hours",
+        "improve_hours",
         "pull_requests",
     },
     "paths": {"sensitive", "cannot_undo"},
@@ -86,6 +87,7 @@ class Project:
     # Pages with the owner's plans, in any git checkout on this machine, for the architect.
     plans: tuple[Path, ...] = ()
     plans_hours: float = 1  # between two looks for new plans; 0: never
+    improve_hours: float = 0  # between two looks at how afk itself ran; only for its own project
     pull_requests: bool = True  # without them only branches, their CI and the merge are on GitHub
     wiki: str = ""  # a folder in the repository with pages of background knowledge
     skills: Mapping[Role, tuple[str, ...]] = field(default_factory=dict)  # by name, per role
@@ -199,6 +201,7 @@ def parse(doc: Mapping[str, object]) -> Project:
         health_hours=_hours(policy, "health_hours", 3),
         plans=_plans(project),
         plans_hours=_hours(policy, "plans_hours", 1),
+        improve_hours=_hours(policy, "improve_hours", 0),
         pull_requests=_flag(policy, "pull_requests", usual=True),
         wiki=_wiki(project),
         skills={

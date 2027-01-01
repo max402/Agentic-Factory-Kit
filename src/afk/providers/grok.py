@@ -1,7 +1,8 @@
 """xAI's Grok Build.
 
 It works in a background service, which a box around the program does not reach, and its own
-sandbox did not stop a write on macOS. So it gets only tools that read, and no shell.
+sandbox did not stop a write on macOS. So where agents need a box it gets only tools that read, and
+no shell.
 """
 
 import re
@@ -16,6 +17,7 @@ from afk.providers.tool import Event, Job, Outcome, Reply, ToolError, ask, docum
 from afk.providers.tool import program as find_program
 
 READ = "Read,Grep,Glob"
+AFKS = ("git push", "git worktree", "git config")  # what afk does itself
 # What the owner set up for interactive sessions costs tokens in every call, so their skills, MCP
 # servers and hooks of other tools are left out. Memory is turned off in the command.
 _LEAN = {
@@ -45,6 +47,12 @@ class Grok:
         command += ["-m", job.model, "--no-memory", "--disable-web-search", "--deny", "MCPTool"]
         if job.effort:
             command += ["--effort", job.effort]
+        if box.free:
+            # A reading role gets a shell too, but nothing to edit files with.
+            how = [] if job.writes else ["--tools", f"{READ},Bash"]
+            how += [part for c in AFKS for part in ("--deny", f"Bash({c}:*)")]
+            command += ["--always-approve", "--no-subagents", *how]
+            return [*command, "--cwd", str(job.folder)]
         command += ["--permission-mode", "plan", "--tools", READ]
         command += [part for p in box.closed() for part in ("--deny", f"Read({p}/**)")]
         return [*command, "--cwd", str(job.folder)]

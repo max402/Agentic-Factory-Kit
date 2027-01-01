@@ -166,6 +166,14 @@ afk looks every hour (`plans_hours` in `[policy]`) for what was committed there.
 
 With `pull_requests = false` in `[policy]`, afk pushes the branches, waits for the CI that runs on them, and pushes the finished change to the base branch itself. The reviews stay on the board. CI has to run on pushes to `afk/**`, and only the writer's GitHub app is used, which has to be allowed to push to the base branch.
 
+### afk works on itself
+
+afk can look for its own faults. For that it needs a project of its own, with the key `AFK`, in the checkout that it runs from: a `.afk/config.toml` there with `improve_hours = 12` in `[policy]`. Then `afk start` in any project also starts this loop, and `afk stop` in the last one ends it.
+
+Every 12 hours, if agents have worked since, the analyst reads the logs and boards of all projects. What it finds, the evidence, what it decides and why are on the board of `AFK` and on the dashboard under "Improvement", with what it read and thought. It files at most 3 tickets, which are built, reviewed and merged like any other. It cannot do this with `sandbox = true`, because the sandbox closes the logs.
+
+With `update_itself = true` in `machine.toml` and a clean checkout of `main`, all loops restart with the new code once its CI has passed. Code that does not start, or breaks down within an hour, is taken back.
+
 ## The agents
 
 afk starts Claude Code, Codex and Grok Build with the plans you are signed in to, and Claude Code with model servers of your own. Grok gets only roles that write no code.
@@ -180,7 +188,9 @@ afk starts Claude Code, Codex and Grok Build with the plans you are signed in to
 
 **Plans, not bills.** An agent starts only while its plan has something left, and not when that cannot be read. During a run afk looks again every minute and stops the run when the plan is used up. If your account allows paid extra usage, a run can still go over by what it uses in that minute. Turn paid usage off at the provider to exclude that.
 
-**What an agent cannot reach.** Agents run as your user, in a sandbox that keeps them out of sign-ins, keys, the keychain, browser profiles, the histories of the coding tools, and the board. Writing agents write only into their folder and the caches of build tools, not into the git data. They get no GitHub sign-in, and no network except their model. With `internet = true` in `machine.toml` the agents that write, and the checks of the project, may reach any host, also in your home network, to download libraries and read documents. afk tries the sandbox before every start and does not start an agent that gets out. This stops mistakes and simple attacks. It is not a separation as strong as an own user or an own machine. The sandbox needs macOS; elsewhere afk starts only agents whose tool has a working sandbox of its own.
+**What an agent may do.** Everything that the user it runs as may do. Nobody is asked, and no tool runs in a sandbox. So give afk a computer or a user of its own, without admin rights and without data that matters. On your own computer an agent can read, change or delete any of your files, and read keys that lie there. Only what is afk's own job stays with afk: agents get no GitHub sign-in from it, and afk alone commits, pushes and merges. Roles that only read get no tools to edit files, but they have a shell.
+
+With `sandbox = true` in `machine.toml` afk puts each agent and the project's checks into a sandbox instead. It keeps them out of sign-ins, keys, the keychain, browser profiles, the histories of the coding tools, and the board. Writing agents write only into their folder and the caches of build tools, not into the git data, and reach no network except their model; `internet = true` opens it. afk tries the sandbox before every start and does not start an agent that gets out. It needs macOS or a tool with a working sandbox of its own, and a tool without one may then only read.
 
 What belongs to the machine is in `~/.config/afk/machine.toml`. All of it is optional:
 
@@ -188,6 +198,7 @@ What belongs to the machine is in `~/.config/afk/machine.toml`. All of it is opt
 update_itself = false        # restart with new code of afk once it is on main and its tests have passed;
                              # only if afk runs from a clean checkout of main. New code that does not
                              # start, or breaks down within an hour, is taken back
+sandbox = false              # true: agents and checks run in a sandbox; the next lines are for that
 internet = false             # true: agents that write, and the checks, may download from anywhere
 heavy_jobs = 1               # builds and full tests at the same time
 closed = ["~/notes"]         # more places closed to agents

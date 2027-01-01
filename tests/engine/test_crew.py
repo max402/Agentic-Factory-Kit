@@ -68,7 +68,7 @@ class World:
     def crew(self, roles: dict[Role, tuple[Candidate, ...]], **machine: object) -> Crew:
         agents = {c.name: c for pool in roles.values() for c in pool}
         project = Project("SHOP", agents=agents, roles=roles)
-        settings = {"accepted_gaps": frozenset(Gap)} | machine
+        settings = {"sandbox": True, "accepted_gaps": frozenset(Gap)} | machine
         return Crew(project, Machine(**settings), self.env, lambda: self.now)  # type: ignore[arg-type]
 
     def task(self, role: Role = Role.DEV, level: int = 1, *authors: Candidate) -> Task:
@@ -259,12 +259,11 @@ from afk.domain.lifecycle import Role
 from afk.domain.staffing import Candidate
 from afk.engine.crew import Crew, Task
 from afk.providers import box, tool
-from afk.providers.box import Gap
 tool.PLACES = box.HOSTS = ()
 env, work, logs = json.loads(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 a = Candidate("a", "big", 3, "low", "claude")
 roles = {Role.DEV: (a,)}
-machine = Machine({"claude": Provider("claude", "claude", slots=1)}, accepted_gaps=frozenset(Gap))
+machine = Machine({"claude": Provider("claude", "claude", slots=1)})
 Crew(Project("SHOP", agents={"a": a}, roles=roles), machine, env).start(
     Task(Role.DEV, "Hi", work, logs=logs))
 """
@@ -279,7 +278,7 @@ def left(world: World, tmp_path: Path) -> Iterator[Path]:
     logs = tmp_path / "run"
     command = [sys.executable, "-c", STARTER, json.dumps(world.env), str(world.work), str(logs)]
     with subprocess.Popen(command) as afk:
-        for _ in range(100):
+        for _ in range(600):  # the machines of the CI can be slow
             if goes_on(logs) and b"seen" in (logs / "events.jsonl").read_bytes():
                 break
             time.sleep(0.1)
@@ -479,3 +478,14 @@ def test_who_only_reads_gets_no_copy_of_the_task(world: World) -> None:
     logs = world.work.parent / "run-read"
     world.crew({Role.REVIEWER: (A,)}).start(Task(Role.REVIEWER, "judge", world.work, logs=logs))
     assert not (logs / "own" / "system.md").exists()
+
+
+def test_without_a_sandbox_every_agent_may_write_and_nothing_is_tried(world: World) -> None:
+    crew = world.crew({Role.SENIOR_DEV: (C,)}, sandbox=False, accepted_gaps=frozenset())
+    assert crew.open_boxes(world.work) == []
+    assert not [p for p in crew.problems() if "may not write" in p]
+    done = crew.start(world.task(Role.SENIOR_DEV))
+    assert (done.agent, done.reply.outcome) == (C, Outcome.OK)
+    boxed = world.crew({Role.SENIOR_DEV: (C,)}, accepted_gaps=frozenset())
+    with pytest.raises(Nobody):
+        boxed.start(world.task(Role.SENIOR_DEV))

@@ -11,6 +11,7 @@ from afk.domain.milestones import milestones
 from afk.domain.staffing import Candidate
 from afk.domain.tickets import Kind, Ticket
 from afk.engine.around import Around, Plan, blocked, role_of, runner
+from afk.engine.improve import FOUND, LOOK
 from afk.engine.report import MARK, OWNER, Report, collect
 from afk.engine.transcript import Run, Transcript, runs_of, transcript
 
@@ -51,6 +52,7 @@ class Head:
     around: Around
     agents: int
     waiting: int
+    improves: bool = False  # the project is afk itself
 
 
 @dataclass(frozen=True)
@@ -152,7 +154,8 @@ def seconds(at: str) -> float:
 
 def head(board: Board, around: Around) -> Head:
     agents = sum(bool(w.agent) for w in working(board, around))
-    return Head(around, agents, sum(d.state == "waiting" for d in board.decisions()))
+    waiting = sum(d.state == "waiting" for d in board.decisions())
+    return Head(around, agents, waiting, bool(board.noted(LOOK)))
 
 
 def working(board: Board, around: Around) -> list[Work]:
@@ -321,6 +324,45 @@ def run(around: Around, name: str) -> Transcript:
     if not found:
         raise Missing(f"there is no run {name}")
     return found
+
+
+@dataclass(frozen=True)
+class Found:
+    entry: Entry
+    made: Ticket | None
+
+
+@dataclass(frozen=True)
+class Look:
+    """One time that the analyst read how afk ran."""
+
+    ticket: Ticket
+    begun: float
+    ended: bool
+    found: list[Found]
+    runs: list[Run]
+
+
+def looks(board: Board, around: Around) -> list[Look]:
+    """The newest first."""
+    tickets, begun, over = board.tickets(), dict[int, float](), set[int]()
+    found: dict[int, list[Found]] = {}
+    for e in board.noted(LOOK, FOUND):
+        if e.what == FOUND:
+            made = e.detail.get("made")
+            new = tickets.get(made) if isinstance(made, int) else None
+            found.setdefault(e.ticket, []).append(Found(e, new))
+        elif e.detail["ended"]:
+            over.add(e.ticket)
+        else:
+            begun[e.ticket] = seconds(e.at)
+    return [
+        Look(
+            tickets[n], at, n in over, found.get(n, []),
+            runs_of(around.runs, n) if around.runs else [],
+        )
+        for n, at in reversed(begun.items())
+    ]  # fmt: skip
 
 
 def _times(board: Board) -> dict[int, float]:

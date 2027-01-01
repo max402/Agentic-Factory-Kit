@@ -39,7 +39,11 @@ class Codex:
         # afk puts the project's AGENTS.md of the base branch into the prompt. It would read the
         # checkout's own copy, which the change under review may have rewritten.
         command += ["-c", "project_doc_max_bytes=0"]
-        command += [*_profile(box), "-c", 'approval_policy="never"', "-m", job.model]
+        if box.free:
+            command += ["--dangerously-bypass-approvals-and-sandbox"]
+        else:
+            command += [*_profile(box), "-c", 'approval_policy="never"']
+        command += ["-m", job.model]
         if job.effort:
             command += ["-c", f"model_reasoning_effort={json.dumps(job.effort)}"]
         return [*command, "-C", str(job.folder), "-"]

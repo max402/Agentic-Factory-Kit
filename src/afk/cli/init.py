@@ -217,7 +217,8 @@ class Guide:
         return tuple(pool)
 
     def _can_write(self, option: Option) -> bool:
-        return tool_of(self.machine.provider(option.provider)).can_write
+        free = not self.machine.sandbox
+        return free or tool_of(self.machine.provider(option.provider)).can_write
 
     def _before(self, role: Role, options: list[Option]) -> list[tuple[Option, str, int]]:
         """What to suggest: the pool as configured, else the usual one."""

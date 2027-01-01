@@ -7,6 +7,7 @@ import shutil
 import sys
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -16,7 +17,7 @@ from typing import Any, Protocol
 
 from afk.board.store import Board
 from afk.config.machine import load_machine, machine_file, state_folder
-from afk.config.project import ConfigError, Places, Project, main_checkout
+from afk.config.project import FILE, ConfigError, Places, Project, load, main_checkout
 from afk.domain.lifecycle import FINISHED, State
 from afk.domain.tickets import Ticket
 from afk.domain.undo import Act, Place, why_not
@@ -45,6 +46,7 @@ from afk.workspace.git import Workspace, tracked
 
 OWN_KEY = "AFK"  # the project in which afk works on itself
 CHECKOUT = "checkout"  # a file in the loop's folder: where the project is
+LOG = "loop.log"  # there too
 LEAST_ROOM = 10 * 1024**3  # bytes on the disk for one more checkout
 
 
@@ -81,19 +83,33 @@ def loop_of(desk: Desk) -> Loop:
         guarded=STEERING,
         say=lambda text: print(time.strftime("%H:%M:%S"), text, flush=True),
         has_room=lambda: has_room(folder, LEAST_ROOM),
-        improve=partial(_improve, project.key),
+        improve=partial(_improve, desk.board, project.key),
     )
 
 
-def _improve(key: str, title: str, story: str) -> str:
-    """Puts a fault of afk on afk's own board, if the owner has one, as an idea."""
+def _improve(mine: Board, key: str, title: str, story: str) -> str:
+    """Puts a fault of afk on afk's own board, if the owner has one. There it gets worked out."""
     own = Places.of(OWN_KEY)
     if not own.board.exists():
         return ""
-    with Board.open(own.board, own.backups) as board:
+    # A second connection to its own board would wait for the change that is being written.
+    opened = nullcontext(mine) if key == OWN_KEY else Board.open(own.board, own.backups)
+    with opened as board:
         old = [n for n, t in board.tickets().items() if t.title == title]
-        number = old[0] if old else board.add(Ticket(0, title, story=story), f"afk in {key}")
+        if old:
+            return f"{OWN_KEY}-{old[0]}"
+        number = board.add(Ticket(0, title, story=story), f"afk in {key}")
+        board.move(number, State.SHAPING, f"afk in {key}", "its health check found it")
     return f"{OWN_KEY}-{number}"
+
+
+def own_project() -> Path | None:
+    """The checkout that afk runs from, if the owner lets it work on itself there."""
+    code = Path(__file__).resolve().parents[3]
+    try:
+        return code if (code / FILE).exists() and load(code).key == OWN_KEY else None
+    except ConfigError:
+        return None
 
 
 def _health(desk: Desk) -> None:
@@ -131,7 +147,18 @@ def _lessons(desk: Desk) -> None:
 
 
 def _state(desk: Desk) -> Path:
-    return state_folder() / "loops" / desk.project.key.lower()
+    return _state_of(desk.project.key)
+
+
+def _state_of(key: str) -> Path:
+    return state_folder() / "loops" / key.lower()
+
+
+def _others_run(key: str) -> bool:
+    """Whether a loop runs besides this one and the one for afk itself."""
+    mine = {key.lower(), OWN_KEY.lower()}
+    folders = (state_folder() / "loops").glob("*/")
+    return any(Switches(f).running() for f in folders if f.name not in mine)
 
 
 def remember_checkout(start: Path, key: str) -> None:
@@ -199,7 +226,7 @@ def copy_tickets(desk: Desk) -> MirrorPlan:
 def _status(desk: Desk) -> None:
     loop, switches = loop_of(desk), Switches(_state(desk))
     pid, paused = switches.running(), switches.paused.exists()
-    head = f"runs as process {pid}" if pid else "does not run; start it with `afk run`"
+    head = f"runs as process {pid}" if pid else "does not run; start it with `afk start`"
     lines = [f"The loop {head}{', paused' if paused else ''}"]
     tickets = desk.board.tickets()
     waits = {
@@ -253,30 +280,46 @@ def _restart(desk: Desk) -> None:
 
 
 def _start(desk: Desk) -> None:
-    """The loop in the background, until `afk stop` or the next start of the machine."""
-    switches, folder = Switches(_state(desk)), _state(desk)
-    if pid := switches.running():
-        desk.say({"process": pid, "started": False}, f"runs already, as process {pid}")
-        return
+    """The loop in the background, until `afk stop` or the next start of the machine.
+
+    With it starts the loop in which afk works on itself, if there is one.
+    """
     loop_of(desk)  # a wrong setting is said here and not in the log
+    pid, new = _launch(main_checkout(desk.args.project).resolve(), _state(desk))
+    said = f"runs as process {pid} and writes to {_state(desk) / LOG}"
+    lines = [said if new else f"runs already, as process {pid}"]
+    if (own := own_project()) and desk.project.key != OWN_KEY:
+        try:
+            other, _ = _launch(own, _state_of(OWN_KEY))
+            lines.append(f"afk works on itself as process {other}")
+        except ConfigError as error:
+            lines.append(f"afk does not work on itself: {error}")
+    desk.say({"process": pid, "started": new}, "\n".join(lines))
+
+
+def _launch(checkout: Path, folder: Path) -> tuple[int, bool]:
+    """The process of the loop, and whether it is a new one."""
+    switches = Switches(folder)
+    if pid := switches.running():
+        return pid, False
     folder.mkdir(parents=True, exist_ok=True)
-    log = folder / "loop.log"
-    command = [sys.executable, "-P", "-m", "afk.cli.main"]
-    command += ["--project", str(main_checkout(desk.args.project).resolve()), "run"]
+    log = folder / LOG
+    command = [sys.executable, "-P", "-m", "afk.cli.main", "--project", str(checkout), "run"]
     pid = leave_running(command, log)
     for _ in range(40):
         time.sleep(0.25)
         if switches.running() == pid:
-            said = f"runs as process {pid} and writes to {log}"
-            desk.say({"process": pid, "started": True}, said)
-            return
+            return pid, True
     said = log.read_text(encoding="utf-8", errors="replace").strip()[-500:]
     raise ConfigError(f"the loop did not start: {said or 'see ' + str(log)}")
 
 
 def _stop(desk: Desk) -> None:
     stopped = Switches(_state(desk)).stop()
-    said = "stops; the next `afk run` repeats what was running" if stopped else "it does not run"
+    said = "stops; the next start repeats what was running" if stopped else "it does not run"
+    last = desk.project.key != OWN_KEY and not _others_run(desk.project.key)
+    if last and Switches(_state_of(OWN_KEY)).stop():
+        said += "\nafk's work on itself stops too"
     desk.say({"stopped": stopped}, said)
 
 

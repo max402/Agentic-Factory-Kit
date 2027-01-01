@@ -137,7 +137,8 @@ def _go_on(loop: Loop, switches: Switches, ended: Callable[[], bool], *, until_d
         happened = loop.round(start=not switches.paused.exists())
         if happened:
             continue
-        if until_done and not (loop.running or loop.plans.running or loop.board.steps()):
+        beside = loop.plans.running or loop.improvement.running
+        if until_done and not (loop.running or beside or loop.board.steps()):
             return
         if loop.running:
             wait(loop.running.values(), timeout=TICK, return_when=FIRST_COMPLETED)
@@ -149,6 +150,7 @@ def _hand_over(loop: Loop) -> None:
     """Lets agents run on, ends other long programs, and waits for what is over in a moment."""
     loop.health.end()
     loop.plans.end()
+    loop.improvement.end()
     for future in loop.running.values():
         future.cancel()
     end = time.monotonic() + PATIENCE
@@ -171,6 +173,7 @@ def _leave(loop: Loop) -> None:
     """Ends what runs. The steps stay open on the board, so the next start repeats them."""
     loop.health.end()
     loop.plans.end()
+    loop.improvement.end()
     for future in loop.running.values():
         future.cancel()
     steps = loop.board.steps()

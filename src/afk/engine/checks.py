@@ -1,4 +1,6 @@
-"""Runs the project's checks. They start code that an agent wrote, so they run in a box too."""
+"""Runs the project's checks. They start code that an agent wrote, so they run
+in the box too, if the machine has one.
+"""
 
 import os
 from collections.abc import Mapping, Sequence
@@ -32,7 +34,7 @@ def run_checks(
 ) -> Checked:
     """One after the other until one fails. Takes a place among the heavy jobs."""
     logs.mkdir(parents=True, exist_ok=True)
-    if not SANDBOX.exists() and not set(Gap) <= machine.accepted_gaps:
+    if machine.sandbox and not SANDBOX.exists() and not set(Gap) <= machine.accepted_gaps:
         return Checked(Ci.ENVIRONMENT, "this system has no box for the checks")
     own = own_folder(logs)
     private = (*machine.private(), str(state_folder(env)), str(machine_file(env).parent))
@@ -45,6 +47,7 @@ def run_checks(
         private=private,
         temporary=Path(env["TMPDIR"]) if env.get("TMPDIR") else None,
         internet=machine.internet,
+        free=not machine.sandbox,
     )
     child = {k: env[k] for k in (*KEEP, "PATH") if env.get(k)} | NO_GIT_LOGIN
     child |= {INSIDE: "1", "CI": "1", "GH_CONFIG_DIR": str(own / "no-login")}

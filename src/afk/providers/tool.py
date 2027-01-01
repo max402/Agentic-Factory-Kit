@@ -1,8 +1,8 @@
 """What every coding tool has in common, and how one is started.
 
 An agent never gets the owner's GitHub sign-in: it starts with a small environment of its own, git
-has no credentials, `gh` has an empty folder, and its box keeps the files with keys closed. Pushing,
-committing and commenting are left to afk.
+has no credentials and `gh` has an empty folder. If the machine wants it, a box also keeps the files
+with keys closed. Pushing, committing and commenting are left to afk.
 """
 
 import json
@@ -61,6 +61,7 @@ class Job:
     writes: bool = False
     private: tuple[str, ...] = ()  # places closed to it besides the usual ones
     internet: bool = False  # its commands may reach any host
+    free: bool = False  # it may do all that the user may, without a box
     total: float = 2 * 3600  # seconds
     silent: float = 35 * 60  # without any output; a local model may think for half an hour
     # After so many summaries of its conversation it is stopped: it has lost too much by then, and
@@ -109,7 +110,7 @@ class Tool(Protocol):
     program: str
     efforts: tuple[str, ...]
     own_settings: tuple[str, ...]  # variables that say where it keeps its sign-in
-    can_write: bool  # roles that write code may use it
+    can_write: bool  # its box holds, so roles that write code may use it in there
     takes_system: bool  # it puts `Job.system` into the system prompt itself
 
     def command(self, job: Job, box: Box, program: str) -> list[str]:
@@ -249,6 +250,7 @@ def box_of(provider: Provider, job: Job, env: Mapping[str, str]) -> Box:
         keychain=not provider.url and not provider.key_file,
         temporary=Path(env["TMPDIR"]) if env.get("TMPDIR") else None,
         internet=job.internet,
+        free=job.free,
     )
 
 
@@ -256,6 +258,8 @@ def gaps(
     tool: Tool, provider: Provider, job: Job, parent: Mapping[str, str]
 ) -> dict[Gap, list[str]]:
     """What an agent could get at. Tries it in the agent's own box, without a model."""
+    if job.free:
+        return {}  # there is nothing to get out of
     box = box_of(provider, job, parent)
     env = environment(tool, provider, parent, box.own)
     return tool.gaps(box, program(tool, env), env)

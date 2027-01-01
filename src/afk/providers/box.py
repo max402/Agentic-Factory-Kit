@@ -1,5 +1,7 @@
 """The box an agent works in, and the probe that tries to get out of it.
 
+A machine can do without it: then agents may do all that its user may (`Box.free`).
+
 Agents run as the owner's user, so nothing but the box separates them from the owner's files. The
 system enforces it for the agent and for all it starts. That stops mistakes and the usual tricks.
 It is no wall against a program that attacks the system itself.
@@ -56,6 +58,7 @@ class Box:
     private: tuple[str, ...] = ()  # closed too, by this machine's settings
     temporary: Path | None = None  # the system's folder, for builds
     internet: bool = False  # any host, for libraries and documents; local sockets stay closed
+    free: bool = False  # no box at all: the machine itself is the limit
 
     def closed(self) -> list[Path]:
         # The system compares real paths, so links are followed first.
@@ -79,7 +82,7 @@ class Box:
 
     def wrap(self, command: Sequence[str]) -> list[str]:
         """The command inside the box of macOS. Elsewhere there is none, and the probe says so."""
-        if not SANDBOX.exists():
+        if self.free or not SANDBOX.exists():
             return list(command)
         return [str(SANDBOX), "-p", self.rules(), *command]
 

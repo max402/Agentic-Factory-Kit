@@ -103,8 +103,11 @@ class Crew:
     ) -> list[Candidate]:
         pool = able(self.project.roles.get(role, ()), level)
         if role in COMMANDS:
-            pool = [c for c in pool if tool_of(self.provider(c)).can_write]
+            pool = [c for c in pool if self._can_write(c)]
         return reviewers(pool, authors) if authors else pool
+
+    def _can_write(self, agent: Candidate) -> bool:
+        return not self.machine.sandbox or tool_of(self.provider(agent)).can_write
 
     def provider(self, agent: Candidate) -> Provider:
         return self.machine.provider(agent.provider)
@@ -257,7 +260,7 @@ class Crew:
         job = Job(
             prompt, agent.model, folder, logs, agent.effort, writes, private,
             system=system, reads=reads,
-            internet=writes and self.machine.internet,
+            internet=writes and self.machine.internet, free=not self.machine.sandbox,
         )  # fmt: skip
         return replace(job, summaries=MOST_SUMMARIES) if task.role in WRITES else job
 
@@ -371,8 +374,7 @@ class Crew:
             found += [
                 f"{a.name}: {a.provider} may not write code, so it cannot be a {role}"
                 for a in self.project.roles.get(role, ())
-                if not isinstance(offered[a.provider], str)
-                and not tool_of(self.provider(a)).can_write
+                if not isinstance(offered[a.provider], str) and not self._can_write(a)
             ]
         if wrong := self.machine.accepted_gaps - set(Gap):
             found.append(f"accepted_gaps: there is no {', '.join(sorted(wrong))}")

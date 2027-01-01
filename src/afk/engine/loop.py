@@ -80,6 +80,7 @@ from afk.engine.checks import Checked
 from afk.engine.cost import RAN, WASTED, used
 from afk.engine.crew import Done, Nobody, Task
 from afk.engine.health import Health, Improve, lessons_for, propose
+from afk.engine.improve import LOOK, Improvement
 from afk.engine.plans import OF_A_SPLIT, SLICED, Plans
 from afk.engine.report import SPLIT, UNPROVEN
 from afk.engine.wiki import pages_for
@@ -214,11 +215,15 @@ class Loop:
     _closed: set[int] = field(default_factory=set)
     health: Health = field(init=False)
     plans: Plans = field(init=False)
+    improvement: Improvement = field(init=False)
     stories: dict[int, int] = field(default_factory=dict)  # feature -> the story it goes into
 
     def __post_init__(self) -> None:
         self.health = Health(self.board, self.crew, self.work.main, self.logs, self.clock)
         places, key = self.project.plans, self.project.key
+        self.improvement = Improvement(
+            self.board, self.crew, self.work.main, self.logs, key, self.clock
+        )
         self.plans = Plans(
             self.board, self.crew, places, self.work.main, self.logs, key, self.clock
         )
@@ -418,6 +423,7 @@ class Loop:
             return False
         found = self.health.look(self.project.health_hours, self._beside, self.improve)
         found += self.plans.look(self.project.plans_hours, self._beside)
+        found += self.improvement.look(self.project.improve_hours, self._beside)
         for words in found:
             self.say(words)
         return bool(found)
@@ -1698,7 +1704,10 @@ class Loop:
             over = parts and all(t.state in FINISHED for t in parts)
             if epic.kind is not Kind.EPIC or epic.state in FINISHED or not over:
                 continue
-            if _last(self.board.events(n), SPLIT):  # an epic of the owner may get more tickets
+            events = self.board.events(n)
+            if _last(events, SPLIT) or _last(
+                events, LOOK
+            ):  # an epic of the owner may get more tickets
                 self.board.finish_epic(n, WHO, "all its parts have ended")
                 ended = True
         return ended

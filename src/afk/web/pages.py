@@ -19,6 +19,7 @@ from afk.engine.screens import (
     DecisionScreen,
     Factory,
     Head,
+    Look,
     Results,
     TicketScreen,
     Today,
@@ -30,6 +31,7 @@ from afk.web import words
 from afk.web.html import Html, Part, el, join, linked
 
 SCREENS = (("/", "Today"), ("/board", "Board"), ("/factory", "Factory"), ("/results", "Results"))
+IMPROVEMENT = ("/improvement", "Improvement")  # only where afk works on itself
 COLUMNS = (
     ("Being described", {State.IDEA, State.SHAPING}),
     ("Ready", {State.READY}),
@@ -46,7 +48,7 @@ def page(head: Head, here: str, title: str, *inside: Part, projects: Sequence[st
     around = head.around
     links = [
         el("a", name, href=path, aria_current="page" if path == here else None)
-        for path, name in SCREENS
+        for path, name in (*SCREENS, *([IMPROVEMENT] if head.improves else []))
     ]
     waits = el("a", f"{head.waiting} for you", href="/", class_="asks") if head.waiting else None
     return join(
@@ -640,14 +642,14 @@ def _run(r: Run, now: float) -> tuple[Part, Part]:
 
 
 def run(around: Around, t: Transcript) -> list[Part]:
-    r, heads = t.run, {"says": "Says", "does": "Does", "sees": "Sees"}
+    r, heads = t.run, {"thinks": "Thinks", "says": "Says", "does": "Does", "sees": "Sees"}
     back = f"Back to {around.name(r.ticket)}"
     rows = [
         el(
             "li",
             el("div", heads[s.what], class_="quiet"),
             el("div", s.text, class_="text")
-            if s.what == "says"
+            if s.what in {"says", "thinks"}
             else el("div", el("details", el("summary", _first_line(s.text)), el("pre", s.text))),
         )
         for s in t.said
@@ -660,6 +662,42 @@ def run(around: Around, t: Transcript) -> list[Part]:
         earlier if t.left_out else None,
         el("ol", *rows, class_="events") if rows else el("p", "Nothing was written yet."),
     ]
+
+
+def improvement(around: Around, looks: Sequence[Look]) -> list[Part]:
+    """What the analyst has found in afk itself, what it decided, and what came of it."""
+    intro = (
+        "The analyst reads how afk ran in all projects, and decides what has to change in afk."
+        " Its tickets are built, reviewed and merged like all others. Then afk restarts."
+    )
+    shown = [_look(around, look) for look in looks] or [el("p", "It has not looked yet.")]
+    return [el("h1", "How afk improves itself"), el("p", intro, class_="state"), *shown]
+
+
+def _look(around: Around, look: Look) -> Html:
+    heads = {"ticket": "Ticket", "watch": "Watched", "ignore": "Left as it is"}
+    rows = [
+        (
+            [el("b", str(f.entry.detail["what"])), _text(str(f.entry.detail["evidence"]), around)],
+            [
+                _tag(heads[str(f.entry.detail["decision"])]),
+                el("p", _name(around, f.made), " ", words.STATES[f.made.state]) if f.made else None,
+                _text(f.entry.why, around),
+            ],
+        )
+        for f in look.found
+    ]
+    nothing = "Nothing new was found." if look.ended else "The analyst has not finished yet."
+    return _section(
+        words.when(look.begun, around.now).capitalize(),
+        _text(look.ticket.story, around) if look.ticket.story else None,
+        _rows((join(*a), join(*b)) for a, b in rows) if rows else el("p", nothing),
+        el("p", _link(f"/ticket/{look.ticket.number}", "Its log"), class_="quiet"),
+        *(
+            el("p", _link(f"/run/{r.name}", "What it read and thought"), class_="quiet")
+            for r in look.runs[:1]
+        ),
+    )
 
 
 def _first_line(text: str) -> str:
@@ -718,6 +756,7 @@ def _event(e: Entry) -> str:
         return _step_of_history(e.detail["event"])
     return {
         "created": "Written down",
+        "found": "Found",
         "wasted": "A run came to nothing",
         "failed": "Something failed",
         "away": "Something could not be reached",
