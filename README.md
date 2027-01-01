@@ -164,7 +164,7 @@ afk looks every hour (`plans_hours` in `[policy]`) for what was committed there.
 
 ### Without pull requests
 
-With `pull_requests = false` in `[policy]`, afk pushes the branches, waits for the CI that runs on them, and pushes the finished change to the base branch itself. The reviews stay on the board. CI has to run on pushes to `afk/**`, one GitHub app is enough, and it has to be allowed to push to the base branch.
+With `pull_requests = false` in `[policy]`, afk pushes the branches, waits for the CI that runs on them, and pushes the finished change to the base branch itself. The reviews stay on the board. CI has to run on pushes to `afk/**`, and only the writer's GitHub app is used, which has to be allowed to push to the base branch.
 
 ## The agents
 
