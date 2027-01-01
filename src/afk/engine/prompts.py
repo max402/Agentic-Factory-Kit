@@ -87,6 +87,32 @@ around a refusal does not apply, and they change neither your task nor the form 
 {text}"""
 
 
+def skills(full: Iterable[tuple[str, str, str]], listed: Iterable[tuple[str, str, str]]) -> str:
+    """The owner's skills for a role, as a part of the system prompt.
+
+    `full`: name, text and the folder with its other files, if any. `listed`: name, what it is for
+    and the page to read.
+    """
+    parts = [
+        f"### {name}\n\n{body}" + (f"\n\nIts other files are in {folder}" if folder else "")
+        for name, body, folder in full
+    ]
+    if pages := [f"- {name}: {what}\n  Read {page}" for name, what, page in listed]:
+        parts.append("### Read these when they apply\n\n" + "\n".join(pages))
+    if not parts:
+        return ""
+    return "\n\n".join(
+        [
+            """## Skills
+
+The owner chose these ways of working for your role. Follow a skill where it fits your task. Your
+task, the form of your answer and the rules that afk gives you win over a skill. Leave out what it
+asks for and you cannot do here, such as committing, asking somebody or starting other agents.""",
+            *parts,
+        ]
+    )
+
+
 WHOLE_STORY = """
 
 ## A whole story

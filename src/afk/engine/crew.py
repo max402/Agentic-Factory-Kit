@@ -1,6 +1,7 @@
 """Finds an agent for a role and runs it."""
 
 import json
+import shutil
 import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -10,6 +11,16 @@ from pathlib import Path
 
 from afk.config.machine import Machine, Provider, machine_file, state_folder
 from afk.config.project import ConfigError, Project
+from afk.config.skills import (
+    COMMITTED,
+    LONGEST,
+    LONGEST_ALL,
+    PAGE,
+    Skill,
+    SkillError,
+    private_files,
+    skill,
+)
 from afk.domain.lifecycle import Role
 from afk.domain.staffing import Candidate, Offer, able, independent, ranked, reviewers
 from afk.engine import prompts
@@ -70,6 +81,7 @@ class Done:
     begun: float = 0  # seconds since 1970; 0: not known
     before: Used = field(default_factory=dict)  # the plan at its start
     after: Used = field(default_factory=dict)  # and at its end
+    skills: tuple[str, ...] = ()  # each with its version
 
 
 @dataclass
@@ -117,6 +129,7 @@ class Crew:
             picked()
             return self._go_on(*going, task)
         rules = self._rules(task.folder)
+        skills = self._skills(task.role, task.folder)
         offers = self.offers(agents)
         why = {n: o.blocked for n, o in offers.items() if o.blocked}
         for agent in ranked(agents, offers):
@@ -125,12 +138,13 @@ class Crew:
                 if held is None:
                     why[agent.name] = "all slots are taken"
                     continue
-                job = self._job(agent, task, rules)
+                job = self._job(agent, task, rules, skills)
                 if through := self._gaps_of(provider, job):
                     why[agent.name] = _open_box(through)
                     continue
                 picked()  # it has its place, so whoever comes next may look for one
-                return self._run(agent, provider, job, None if held == NO_LIMIT else held)
+                slot = None if held == NO_LIMIT else held
+                return self._run(agent, provider, job, slot, skills)
         raise Nobody("; ".join(f"{name}: {reason}" for name, reason in why.items()))
 
     def _why_nobody(self, task: Task) -> str:
@@ -154,14 +168,72 @@ class Crew:
             )
         return prompts.project_rules(text, base)
 
-    def rules_problems(self, folder: Path) -> list[str]:
+    def instruction_problems(self, folder: Path) -> list[str]:
+        """What is wrong with the project's rules and skills. Nobody could start with it."""
+        found = []
         try:
             self._rules(folder)
         except Nobody as error:
-            return [str(error)]
-        return []
+            found.append(str(error))
+        for role in self.project.skills:
+            try:
+                self._skills(role, folder)
+            except Nobody as error:
+                found.append(str(error))
+        assigned = {name for names in self.project.skills.values() for name in names}
+        if unused := sorted(self.project.listed_only - assigned):
+            found.append(f"skills.listed_only: no role has {', '.join(unused)}")
+        return list(dict.fromkeys(found))
 
-    def _job(self, agent: Candidate, task: Task, rules: str = "") -> Job:
+    def _skills(self, role: Role, folder: Path) -> tuple[Skill, ...]:
+        """The skills of a role. Nobody: one is missing, broken or too long."""
+        found, wrong, length = [], [], 0
+        for name in self.project.skills.get(role, ()):
+            try:
+                one = self._find_skill(name, folder)
+                if name not in self.project.listed_only:
+                    length += len(one.body)
+                    if len(one.body) > LONGEST:
+                        wrong.append(
+                            f"skill {name} has {len(one.body)} characters, and at most {LONGEST}"
+                            " are given in full; shorten it or add it to skills.listed_only"
+                        )
+                found.append(one)
+            except (SkillError, GitError) as error:
+                wrong.append(str(error))
+        if length > LONGEST_ALL:
+            wrong.append(
+                f"the skills of {role} have {length} characters together, and at most"
+                f" {LONGEST_ALL} are given in full; add some to skills.listed_only"
+            )
+        if wrong:
+            raise Nobody("; ".join(wrong))
+        return tuple(found)
+
+    def _find_skill(self, name: str, folder: Path) -> Skill:
+        own = self.project.private_skills
+        if own and (private := private_files(own / name)) is not None:
+            return skill(name, private, private=True)
+        base = self.project.base
+        files = Workspace(folder, folder, base).folder_on_base(f"{COMMITTED}/{name}")
+        if not files:
+            raise SkillError(
+                f"skill {name} is missing: neither .afk/skills/{name} nor"
+                f" {COMMITTED}/{name} on {base}"
+            )
+        return skill(name, files)
+
+    def _skill_folder(self, logs: Path) -> Path:
+        # A folder of this run alone, which no box closes and which is outside every checkout.
+        return Path(self.env["HOME"]).resolve() / ".afk" / "run-skills" / logs.name
+
+    def _job(
+        self,
+        agent: Candidate,
+        task: Task,
+        rules: str = "",
+        skills: Sequence[Skill] = (),
+    ) -> Job:
         moment = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock()))
         name = f"{moment}-{task.role}-{uuid.uuid4().hex[:6]}"
         logs = task.logs or self.state / "runs" / name
@@ -170,8 +242,19 @@ class Crew:
         prompt = task.prompt + task.more(agent) + rules
         if note := self.project.notes.get(task.role):
             prompt = f"{prompt}\n\nThe owner's rules for you in this project:\n{note}"
-        internet = writes and self.machine.internet
-        job = Job(prompt, agent.model, folder, logs, agent.effort, writes, private, internet)
+        copies = self._skill_folder(logs)
+        listed = [s for s in skills if s.name in self.project.listed_only]
+        full = [s for s in skills if s not in listed]
+        system = prompts.skills(
+            [(s.name, s.body, str(copies / s.name) if len(s.files) > 1 else "") for s in full],
+            [(s.name, s.description, str(copies / s.name / PAGE)) for s in listed],
+        )
+        reads = copies if listed or any(len(s.files) > 1 for s in full) else None
+        job = Job(
+            prompt, agent.model, folder, logs, agent.effort, writes, private,
+            system=system, reads=reads,
+            internet=writes and self.machine.internet,
+        )  # fmt: skip
         return replace(job, summaries=MOST_SUMMARIES) if task.role in WRITES else job
 
     def _going(self, task: Task, agents: Collection[Candidate]) -> tuple[Candidate, float] | None:
@@ -197,11 +280,21 @@ class Crew:
         reply = go_on(tool_of(provider), job, since, used_up)
         return self._done(agent, provider, job, reply, begun)
 
-    def _run(self, agent: Candidate, provider: Provider, job: Job, slot: int | None) -> Done:
+    def _run(
+        self,
+        agent: Candidate,
+        provider: Provider,
+        job: Job,
+        slot: int | None,
+        skills: Sequence[Skill],
+    ) -> Done:
         used_up = self.meter.watch(provider, agent.model)
         job.logs.mkdir(parents=True, exist_ok=True)
         begun = self.clock()
         about = {"agent": vars(agent), "begun": begun, "used": self._used(provider, agent.model)}
+        about["skills"] = [self._version(s) for s in skills]
+        if job.reads:
+            _lay_out(job.reads, skills)
         (job.logs / AGENT).write_text(json.dumps(about), encoding="utf-8")
         reply = run(tool_of(provider), provider, job, self.env, used_up, slot)
         return self._done(agent, provider, job, reply, begun)
@@ -214,13 +307,18 @@ class Crew:
         if reply.outcome is Outcome.LIMIT and not provider.url and not reply.by_afk:
             self.meter.limit_met(provider, reply.resets_at, agent.model)
         try:
-            before = json.loads((job.logs / AGENT).read_text(encoding="utf-8")).get("used") or {}
+            about = json.loads((job.logs / AGENT).read_text(encoding="utf-8"))
+            before, given = about.get("used") or {}, tuple(about.get("skills") or ())
         except (OSError, ValueError, AttributeError):
-            before = {}
+            before, given = {}, ()
+        shutil.rmtree(self._skill_folder(job.logs), ignore_errors=True)
         reply = priced(reply, provider, agent.model)
-        return Done(
-            agent, reply, job.logs, ended - begun, len(job.prompt), begun, before, after
-        )  # fmt: skip
+        length = len(job.system) + len(job.prompt)
+        return Done(agent, reply, job.logs, ended - begun, length, begun, before, after, given)
+
+    def _version(self, one: Skill) -> str:
+        marks = ", private" * one.private + ", listed" * (one.name in self.project.listed_only)
+        return f"{one.name} {one.version}{marks}"
 
     def _used(self, provider: Provider, model: str) -> Used:
         """How much of the plan is used now, by all who use it."""
@@ -319,6 +417,15 @@ class Crew:
             elif pool and fitting[0].level == author.level:
                 found.append(f"no stronger agent reviews {author.name}, only {names} of its level")
         return found
+
+
+def _lay_out(folder: Path, skills: Sequence[Skill]) -> None:
+    shutil.rmtree(folder, ignore_errors=True)
+    for one in skills:
+        for name, text in one.files.items():
+            path = folder / one.name / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{text}\n", encoding="utf-8")
 
 
 def _open_box(through: Mapping[Gap, Sequence[str]]) -> str:

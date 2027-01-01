@@ -60,6 +60,7 @@ class Claude:
     efforts: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
     own_settings: tuple[str, ...] = ("CLAUDE_CONFIG_DIR",)
     can_write = True
+    takes_system = True
 
     def command(self, job: Job, box: Box, program: str) -> list[str]:
         # Without the owner's settings, plugins, skills, servers and memory. The restricted mode
@@ -73,6 +74,12 @@ class Claude:
         if price and price.dearer_from:
             # It then sums the conversation up some way before that size and goes on with less.
             command += ["--autocompact", str(price.dearer_from)]
+        if job.system:
+            page = box.own.resolve() / "system.md"  # the only place of afk's that its box opens
+            page.write_text(job.system, encoding="utf-8")
+            command += ["--append-system-prompt-file", str(page)]
+        if job.reads:
+            command += ["--add-dir", str(job.reads)]
         if not job.writes:
             return box.wrap([*command, "--tools", READ])
         command += ["--tools", WRITE, "--permission-mode", "acceptEdits"]

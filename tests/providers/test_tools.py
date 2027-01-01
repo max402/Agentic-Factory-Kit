@@ -392,3 +392,14 @@ def test_codex_does_not_read_the_checkouts_own_instructions(tmp_path: Path) -> N
     box = tools.box_of(Provider("codex", "codex"), a_job(tmp_path), {"HOME": str(tmp_path)})
     command = TOOLS["codex"].command(a_job(tmp_path), box, "codex")
     assert "project_doc_max_bytes=0" in command
+
+
+@pytest.mark.parametrize("writes", [False, True])
+def test_claude_takes_skills_into_its_system_prompt(tmp_path: Path, writes: bool) -> None:
+    job = a_job(tmp_path, writes=writes, system="Look twice.", reads=tmp_path / "copies")
+    box = tools.box_of(Provider("claude", "claude"), job, {"HOME": str(tmp_path)})
+    command = " ".join(TOOLS["claude"].command(job, box, "claude"))
+    page = box.own.resolve() / "system.md"
+    assert f"--append-system-prompt-file {page}" in command
+    assert f"--add-dir {tmp_path / 'copies'}" in command
+    assert page.read_text(encoding="utf-8") == "Look twice."

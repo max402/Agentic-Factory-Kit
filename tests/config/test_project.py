@@ -29,7 +29,12 @@ def checkout(folder: Path, text: str = GOOD) -> Path:
 
 def test_every_setting_is_read(tmp_path: Path) -> None:
     assert load(checkout(tmp_path)) == Project(
-        "SHOP", "someone/shop", frozenset({Lane.FAST}), False, levels={"worker:small": 1}
+        "SHOP",
+        "someone/shop",
+        frozenset({Lane.FAST}),
+        False,
+        levels={"worker:small": 1},
+        private_skills=tmp_path.resolve() / ".afk" / "skills",
     )
 
 

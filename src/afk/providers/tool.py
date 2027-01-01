@@ -66,6 +66,8 @@ class Job:
     # After so many summaries of its conversation it is stopped: it has lost too much by then, and
     # a new session goes on better with what is in the files. 0: never
     summaries: int = 0
+    system: str = ""  # for the system prompt; before the prompt, where a tool has no such place
+    reads: Path | None = None  # a folder besides the checkout that it has to read
 
 
 @dataclass(frozen=True)
@@ -108,6 +110,7 @@ class Tool(Protocol):
     efforts: tuple[str, ...]
     own_settings: tuple[str, ...]  # variables that say where it keeps its sign-in
     can_write: bool  # roles that write code may use it
+    takes_system: bool  # it puts `Job.system` into the system prompt itself
 
     def command(self, job: Job, box: Box, program: str) -> list[str]:
         """Starts it in its box and without questions. The prompt comes on standard input."""
@@ -278,7 +281,10 @@ def run(
         command = tool.command(job, box, program(tool, env))
     except ToolError as error:
         return Reply(Outcome.UNAVAILABLE, error=str(error))
-    (job.logs / "prompt.md").write_text(job.prompt, encoding="utf-8")
+    words = job.prompt
+    if job.system and not tool.takes_system:
+        words = f"{job.system}\n\n{words}"
+    (job.logs / "prompt.md").write_text(words, encoding="utf-8")
     out, errors = _output(job)
     (job.logs / ENDED).unlink(missing_ok=True)
     with (

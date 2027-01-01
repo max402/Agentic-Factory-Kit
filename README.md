@@ -78,6 +78,17 @@ What everybody in a role should know about your project goes into `.afk/roles/de
 
 Every agent also gets the `AGENTS.md` in the root of your project, as the base branch has it, so a change cannot rewrite the rules of its own reviewer. afk's rules win over it. Above 32,000 characters no agent starts until it is shorter; `afk doctor` says so. One limit: Grok also reads the checkout's own copy if you have trusted the repository in it.
 
+**Skills.** A skill is a folder with a `SKILL.md`: front matter with `name` and `description`, then the rules. Commit yours in `skills/` of the project; private ones go into `.afk/skills/` and win over a committed one of the same name. Say in `.afk/config.toml` which role gets which:
+
+```toml
+[skills]
+dev = ["test-first"]
+reviewer = ["security-review", "api-style"]
+listed_only = ["api-style"]   # only name and description; the agent reads it when it applies
+```
+
+An agent gets the full text of its role's skills as a part of its system prompt, and may read the other files of their folders. Committed skills are taken from the base branch, so a change cannot rewrite its reviewer's skills. Links are not followed. A skill given in full has at most 24,000 characters, all of one role 48,000; nothing is cut, and no agent of the role starts while one is missing, broken or too long. `afk doctor` says which. What differs from machine to machine, such as where files are, belongs into afk's configuration and not into a skill. Each run records the skills and versions it got.
+
 All of them accept `--json`. The board is one file under `~/.local/share/afk/`, with a daily backup under `~/.local/state/afk/backups/`.
 
 ## The loop

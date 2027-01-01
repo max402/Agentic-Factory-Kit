@@ -38,6 +38,7 @@ class Grok:
     efforts: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
     own_settings: tuple[str, ...] = ("GROK_HOME",)
     can_write = False
+    takes_system = False
 
     def command(self, job: Job, box: Box, program: str) -> list[str]:
         command = [program, "-p", "--output-format", "stream-json", "--no-auto-update"]

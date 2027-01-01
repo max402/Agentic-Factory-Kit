@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from afk.config.skills import NAME as SKILL_NAME
 from afk.domain.lanes import AUTO_MERGE
 from afk.domain.lifecycle import Role
 from afk.domain.staffing import Candidate
@@ -32,6 +33,7 @@ KNOWN: dict[str, set[str] | None] = {
     "roles": {"analyst", "architect", "dev", "senior_dev", "reviewer", "qa"},
     "qa": None,  # the owner names the profiles
     "agents": None,  # the owner names them
+    "skills": {*(r.value for r in Role), "listed_only"},
 }
 MAX_LEVEL = 5  # tickets need 1 to 3; more is for reviewers of the strongest authors
 # Weaker agents may write, but not judge. When none of the strong ones can start, a review waits.
@@ -80,6 +82,9 @@ class Project:
     notes: Mapping[Role, str] = field(default_factory=dict)
     health_hours: float = 3  # between two looks for signs of trouble; 0: never
     wiki: str = ""  # a folder in the repository with pages of background knowledge
+    skills: Mapping[Role, tuple[str, ...]] = field(default_factory=dict)  # by name, per role
+    listed_only: frozenset[str] = frozenset()  # skills an agent reads only when it needs them
+    private_skills: Path | None = None  # `.afk/skills` of the main checkout
 
 
 @dataclass(frozen=True)
@@ -119,7 +124,11 @@ def load(start: Path) -> Project:
     path = main_checkout(start) / FILE
     try:
         with path.open("rb") as file:
-            return replace(parse(tomllib.load(file)), notes=_notes(path.parent / "roles"))
+            return replace(
+                parse(tomllib.load(file)),
+                notes=_notes(path.parent / "roles"),
+                private_skills=path.parent / "skills",
+            )
     except FileNotFoundError:
         raise ConfigError(f"{path} is missing") from None
     except (tomllib.TOMLDecodeError, ConfigError) as error:
@@ -183,7 +192,20 @@ def parse(doc: Mapping[str, object]) -> Project:
         {Role(name): _pool(name, names, agents) for name, names in tables["roles"].items()},
         health_hours=_hours(policy),
         wiki=_wiki(project),
+        skills={
+            Role(r): _skills(tables["skills"], r) for r in tables["skills"] if r != "listed_only"
+        },
+        listed_only=frozenset(_skills(tables["skills"], "listed_only")),
     )
+
+
+def _skills(table: Mapping[str, object], name: str) -> tuple[str, ...]:
+    found = _texts(table, "skills", name)
+    if wrong := [s for s in found if not SKILL_NAME.fullmatch(s)]:
+        raise ConfigError(f"skills.{name}: {wrong[0]} is not the name of a folder in small letters")
+    if len(set(found)) < len(found):
+        raise ConfigError(f"skills.{name} lists a skill twice")
+    return found
 
 
 def _qa(name: str, table: object) -> QaProfile:

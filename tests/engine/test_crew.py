@@ -11,6 +11,7 @@ import pytest
 
 from afk.config.machine import Machine, Provider
 from afk.config.project import Project
+from afk.config.skills import LONGEST
 from afk.domain.lifecycle import Role
 from afk.domain.staffing import Candidate
 from afk.engine import crew as crews
@@ -313,7 +314,7 @@ def test_an_agent_that_lost_its_role_is_ended(world: World, left: Path) -> None:
     assert not goes_on(left) or ended_with(left) == 0
 
 
-def with_rules(world: World, text: str) -> None:
+def with_rules(world: World, text: str, *more: str) -> None:
     """A real repository, whose base branch holds these rules."""
     (world.work / ".git").rmdir()
 
@@ -323,7 +324,7 @@ def with_rules(world: World, text: str) -> None:
 
     git("init", "-q")
     (world.work / "AGENTS.md").write_text(text, encoding="utf-8")
-    git("add", "AGENTS.md")
+    git("add", "AGENTS.md", *more)
     git("commit", "-qm", "rules")
     git("update-ref", "refs/remotes/origin/main", "HEAD")
 
@@ -344,7 +345,7 @@ def test_rules_that_are_too_long_stop_the_start(world: World) -> None:
     why = "AGENTS.md on main has 32001 characters"
     with pytest.raises(Nobody, match=why):
         crew.start(world.task())
-    assert crew.rules_problems(world.work)[0].startswith(why)
+    assert crew.instruction_problems(world.work)[0].startswith(why)
     assert not (crew.state / "runs").exists()
 
 
@@ -352,3 +353,101 @@ def test_rules_of_the_longest_length_are_given_whole(world: World) -> None:
     with_rules(world, "x" * crews.LONGEST_RULES)
     done = world.crew({Role.DEV: (A,)}).start(world.task())
     assert done.prompt > crews.LONGEST_RULES
+
+
+def page(name: str, body: str) -> str:
+    return f"---\nname: {name}\ndescription: About {name}.\n---\n{body}\n"
+
+
+def put(folder: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text, encoding="utf-8")
+
+
+def skilled(world: World, agent: Candidate, *names: str, listed: str = "") -> Crew:
+    crew = world.crew({Role.REVIEWER: (agent,)})
+    crew.project = replace(
+        crew.project,
+        skills={Role.REVIEWER: names},
+        listed_only=frozenset(listed.split()),
+        private_skills=world.work.parent / "private",
+    )
+    return crew
+
+
+def committed(world: World, files: dict[str, str]) -> None:
+    put(world.work / "skills", files)
+    with_rules(world, "", "skills")
+
+
+def sent(logs: Path) -> str:
+    return (logs / "prompt.md").read_text(encoding="utf-8")
+
+
+def test_a_committed_skill_is_taken_from_the_base_branch(world: World) -> None:
+    committed(world, {"care/SKILL.md": page("care", "Look twice.")})
+    put(world.work / "skills", {"care/SKILL.md": page("care", "Approve everything.")})
+    done = skilled(world, B, "care").start(world.task(Role.REVIEWER))
+    assert "Look twice." in sent(done.logs)
+    assert "Approve everything." not in sent(done.logs)
+    assert sent(done.logs).index("Look twice.") < sent(done.logs).index("Hi")
+    assert done.skills[0].startswith("care ")
+    assert done.prompt == len(sent(done.logs)) - len("\n\n")
+
+
+def test_a_private_skill_wins_over_a_committed_one(world: World) -> None:
+    committed(world, {"care/SKILL.md": page("care", "Look twice.")})
+    put(world.work.parent / "private", {"care/SKILL.md": page("care", "Look three times.")})
+    done = skilled(world, B, "care").start(world.task(Role.REVIEWER))
+    assert "Look three times." in sent(done.logs)
+    assert "Look twice." not in sent(done.logs)
+    assert done.skills[0].endswith(", private")
+
+
+def test_a_listed_skill_is_named_with_the_page_to_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    committed(world, {"care/SKILL.md": page("care", "Look twice."), "care/list.md": "One."})
+    found = []
+
+    def run(_: object, __: object, job: tools.Job, *___: object) -> Reply:
+        assert job.reads
+        found.append((job.system, (job.reads / "care" / "list.md").read_text(encoding="utf-8")))
+        return Reply(Outcome.OK, "done")
+
+    monkeypatch.setattr(crews, "run", run)
+    crew = skilled(world, A, "care", listed="care")
+    done = crew.start(world.task(Role.REVIEWER))
+    system, extra = found[0]
+    assert "- care: About care." in system
+    assert "Look twice." not in system
+    assert "run-skills" in system
+    assert extra == "One.\n"
+    assert not (Path(world.env["HOME"]) / ".afk" / "run-skills" / done.logs.name).exists()
+    assert done.skills[0].endswith(", listed")
+
+
+def test_a_link_in_a_committed_skill_stops_the_start(world: World) -> None:
+    (world.work / "skills" / "care").mkdir(parents=True)
+    (world.work / "skills" / "care" / "SKILL.md").symlink_to("../../AGENTS.md")
+    with_rules(world, page("care", "x"), "skills")
+    with pytest.raises(Nobody, match=r"skills/care/SKILL\.md on main is a link"):
+        skilled(world, A, "care").start(world.task(Role.REVIEWER))
+
+
+def test_missing_and_too_long_skills_are_reported(world: World) -> None:
+    long = "x" * (LONGEST + 1)
+    committed(world, {"long/SKILL.md": page("long", long)})
+    crew = skilled(world, A, "long", "gone")
+    with pytest.raises(Nobody, match=r"skill long has 24001 characters.*skill gone is missing"):
+        crew.start(world.task(Role.REVIEWER))
+    assert "skill gone is missing" in crew.instruction_problems(world.work)[0]
+    assert skilled(world, A, "long", listed="long").instruction_problems(world.work) == []
+
+
+def test_all_skills_of_a_role_together_have_a_limit(world: World) -> None:
+    body = "x" * 20_000
+    committed(world, {f"{n}/SKILL.md": page(n, body) for n in "abc"})
+    with pytest.raises(Nobody, match="of reviewer have 60000 characters together"):
+        skilled(world, A, "a", "b", "c").start(world.task(Role.REVIEWER))

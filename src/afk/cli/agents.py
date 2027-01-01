@@ -57,7 +57,7 @@ def _room(offer: Offer) -> str:
 def doctor(args: argparse.Namespace) -> int:
     team = crew(args)
     folder = main_checkout(args.project)
-    problems = team.problems() + team.rules_problems(folder) + team.open_boxes(folder)
+    problems = team.problems() + team.instruction_problems(folder) + team.open_boxes(folder)
     problems += _way_to_github(team)
     if args.json:
         print(json.dumps(problems, indent=2))

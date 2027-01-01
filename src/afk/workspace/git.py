@@ -166,6 +166,21 @@ class Workspace:
             raise GitError(f"{name} on {self.base} is a link that leads to no file there")
         return ""
 
+    def folder_on_base(self, folder: str) -> dict[str, str]:
+        """The files below a folder of the base branch, by their paths in it. Links are refused."""
+        ref = _remote(self.base)
+        listed = self._ask(self.main, "ls-tree", "-r", "-z", ref, "--", folder)
+        files = {}
+        for entry in filter(None, listed.split("\0")):
+            about, _, path = entry.partition("\t")
+            mode, kind, blob = about.split()
+            if mode == "120000" or kind != "blob":
+                raise GitError(f"{path} on {self.base} is a link; put the file there instead")
+            inside = path.removeprefix(f"{folder}/")
+            if not any(part.startswith(".") for part in inside.split("/")):
+                files[inside] = self._git(self.main, "cat-file", "blob", blob)
+        return files
+
     def is_practice(self) -> bool:
         """The remote is a folder on this machine, so nothing that is pushed gets out."""
         remote = self._ask(self.main, "remote", "get-url", "--push", "origin")

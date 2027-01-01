@@ -28,6 +28,7 @@ class Codex:
     efforts: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max", "ultra")
     own_settings: tuple[str, ...] = ("CODEX_HOME",)
     can_write = True
+    takes_system = False
 
     def command(self, job: Job, box: Box, program: str) -> list[str]:
         command = [program, "exec", "--json", "--ephemeral"]

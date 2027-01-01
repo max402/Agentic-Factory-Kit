@@ -103,6 +103,7 @@ def used(role: Role, done: Done) -> dict[str, object]:
         },
         "prompt": done.prompt,
         "logs": str(done.logs),
+        "skills": list(done.skills),
     }
 
 
