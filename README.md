@@ -76,6 +76,8 @@ minutes = 15
 
 What everybody in a role should know about your project goes into `.afk/roles/dev.md`, `reviewer.md` and so on. An update of afk never touches these files.
 
+Every agent also gets the `AGENTS.md` in the root of your project, as the base branch has it, so a change cannot rewrite the rules of its own reviewer. afk's rules win over it. Above 32,000 characters no agent starts until it is shorter; `afk doctor` says so. One limit: Grok also reads the checkout's own copy if you have trusted the repository in it.
+
 All of them accept `--json`. The board is one file under `~/.local/share/afk/`, with a daily backup under `~/.local/state/afk/backups/`.
 
 ## The loop

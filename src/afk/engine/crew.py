@@ -12,6 +12,7 @@ from afk.config.machine import Machine, Provider, machine_file, state_folder
 from afk.config.project import ConfigError, Project
 from afk.domain.lifecycle import Role
 from afk.domain.staffing import Candidate, Offer, able, independent, ranked, reviewers
+from afk.engine import prompts
 from afk.engine.meter import Meter, Reading
 from afk.machine.processes import AGENT, end_left_over, goes_on
 from afk.machine.slots import NO_LIMIT, slot_file
@@ -30,9 +31,12 @@ from afk.providers.tool import (
     run,
     served,
 )
+from afk.workspace.git import GitError, Workspace
 
 WRITES = {Role.DEV, Role.SENIOR_DEV}
 MOST_SUMMARIES = 3  # of one conversation, before somebody else goes on with the work
+RULES = "AGENTS.md"  # in the project's root
+LONGEST_RULES = 32_000  # characters, because every run reads them
 COMMANDS = WRITES | {Role.QA}  # may run programs in the checkout; all others only read
 
 
@@ -112,6 +116,7 @@ class Crew:
         if going := self._going(task, agents):
             picked()
             return self._go_on(*going, task)
+        rules = self._rules(task.folder)
         offers = self.offers(agents)
         why = {n: o.blocked for n, o in offers.items() if o.blocked}
         for agent in ranked(agents, offers):
@@ -120,7 +125,7 @@ class Crew:
                 if held is None:
                     why[agent.name] = "all slots are taken"
                     continue
-                job = self._job(agent, task)
+                job = self._job(agent, task, rules)
                 if through := self._gaps_of(provider, job):
                     why[agent.name] = _open_box(through)
                     continue
@@ -135,13 +140,34 @@ class Crew:
             return "no agent has the role reviewer"
         return f"no agent with the role {task.role} has level {task.level}"
 
-    def _job(self, agent: Candidate, task: Task) -> Job:
+    def _rules(self, folder: Path) -> str:
+        """What the prompt says about the project's AGENTS.md. Nobody: it cannot be given whole."""
+        base = self.project.base
+        try:
+            text = Workspace(folder, folder, base).on_base(RULES)
+        except GitError as error:
+            raise Nobody(str(error)) from None
+        if len(text) > LONGEST_RULES:
+            raise Nobody(
+                f"{RULES} on {base} has {len(text)} characters, and an agent gets at most"
+                f" {LONGEST_RULES}; shorten it there"
+            )
+        return prompts.project_rules(text, base)
+
+    def rules_problems(self, folder: Path) -> list[str]:
+        try:
+            self._rules(folder)
+        except Nobody as error:
+            return [str(error)]
+        return []
+
+    def _job(self, agent: Candidate, task: Task, rules: str = "") -> Job:
         moment = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock()))
         name = f"{moment}-{task.role}-{uuid.uuid4().hex[:6]}"
         logs = task.logs or self.state / "runs" / name
         folder, writes = task.folder.resolve(), task.role in COMMANDS
         private = (*self.machine.private(), str(self.state), str(machine_file(self.env).parent))
-        prompt = task.prompt + task.more(agent)
+        prompt = task.prompt + task.more(agent) + rules
         if note := self.project.notes.get(task.role):
             prompt = f"{prompt}\n\nThe owner's rules for you in this project:\n{note}"
         internet = writes and self.machine.internet

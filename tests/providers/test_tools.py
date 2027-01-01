@@ -385,3 +385,10 @@ def test_a_run_that_forgets_too_much_is_stopped(tmp_path: Path, env: dict[str, s
 def test_grok_starts_without_the_owners_skills_and_plugins() -> None:
     said = TOOLS["grok"].access(Provider("g", "grok"), 0, None)
     assert said["GROK_CLAUDE_SKILLS_ENABLED"] == said["GROK_MANAGED_MCPS_ENABLED"] == "false"
+    assert said["GROK_FOLDER_TRUST"] == "1"
+
+
+def test_codex_does_not_read_the_checkouts_own_instructions(tmp_path: Path) -> None:
+    box = tools.box_of(Provider("codex", "codex"), a_job(tmp_path), {"HOME": str(tmp_path)})
+    command = TOOLS["codex"].command(a_job(tmp_path), box, "codex")
+    assert "project_doc_max_bytes=0" in command

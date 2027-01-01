@@ -606,3 +606,18 @@ def test_a_whole_feature_is_one_ticket() -> None:
     assert '"L" for one whole feature' in whole
     assert "about four hours of work" in whole
     assert "A whole feature is" not in prompts.shape("T", "", {}, 3, may_split=False)
+
+
+def test_those_who_write_get_the_rules_for_good_code() -> None:
+    rule = "No test may depend on today's date."
+    assert rule in prompts.build("T", left_over=False)
+    assert rule in prompts.repair("T", "why", [], "", conflict=False)
+    assert rule not in prompts.review("T", "diff", "", [])
+
+
+def test_a_ticket_names_the_test_of_each_criterion() -> None:
+    proven = Criterion("AC1", "adds", Proof(Method.CI, "test_adds"))
+    shown = Criterion("AC2", "says so", Proof(Method.DIFF))
+    text = prompts.ticket_text(Ticket(1, "t", criteria=(proven, shown)), "SHOP-1")
+    assert "- AC1: adds [test: test_adds]" in text
+    assert "- AC2: says so\n" in text + "\n"

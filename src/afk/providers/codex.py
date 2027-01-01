@@ -35,6 +35,9 @@ class Codex:
         # Memories, plugins and skills are for interactive sessions and cost tokens in every call.
         command += ["--disable", "memories", "--disable", "plugins"]
         command += ["-c", "skills.include_instructions=false"]
+        # afk puts the project's AGENTS.md of the base branch into the prompt. It would read the
+        # checkout's own copy, which the change under review may have rewritten.
+        command += ["-c", "project_doc_max_bytes=0"]
         command += [*_profile(box), "-c", 'approval_policy="never"', "-m", job.model]
         if job.effort:
             command += ["-c", f"model_reasoning_effort={json.dumps(job.effort)}"]

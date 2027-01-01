@@ -25,6 +25,9 @@ _LEAN = {
         "MANAGED_MCPS",
     )
 }
+# In a folder that is not trusted it does not read the checkout's AGENTS.md, which a change may
+# have rewritten. It has no switch for that file in a repository the owner has trusted.
+_LEAN["GROK_FOLDER_TRUST"] = "1"
 LENGTHS = {"daily": 86400, "weekly": 7 * 86400, "monthly": 30 * 86400}
 _LIMIT = re.compile(r"rate.?limit|quota|usage limit|\b429\b|too many requests", re.IGNORECASE)
 _AWAY = re.compile(r"network|connect|timed out|\b50[0-9]\b", re.IGNORECASE)

@@ -6,6 +6,7 @@ It is never forced. Only a story's own branch is rewritten, to get that line bef
 """
 
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -147,6 +148,23 @@ class Workspace:
             if place.is_dir() and (making or not (place / "index").exists()):
                 shutil.rmtree(path)
                 lock.unlink(missing_ok=True)
+
+    def on_base(self, name: str) -> str:
+        """A file as the base branch has it, whatever the checkout holds. Empty: it is not there."""
+        ref, path = _remote(self.base), name
+        for _ in range(3):  # a file may be a link to another one
+            if not (entry := self._ask(self.main, "ls-tree", ref, "--", path)):
+                break
+            mode, kind, blob = entry.split()[:3]
+            if kind != "blob":
+                return ""
+            text = self._git(self.main, "cat-file", "blob", blob)
+            if mode != "120000":
+                return text
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(path), text))
+        if path != name:
+            raise GitError(f"{name} on {self.base} is a link that leads to no file there")
+        return ""
 
     def is_practice(self) -> bool:
         """The remote is a folder on this machine, so nothing that is pushed gets out."""
