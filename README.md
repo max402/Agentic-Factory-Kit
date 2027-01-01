@@ -149,7 +149,7 @@ afk starts Claude Code, Codex and Grok Build with the plans you are signed in to
 
 **Plans, not bills.** An agent starts only while its plan has something left, and not when that cannot be read. During a run afk looks again every minute and stops the run when the plan is used up. If your account allows paid extra usage, a run can still go over by what it uses in that minute. Turn paid usage off at the provider to exclude that.
 
-**What an agent cannot reach.** Agents run as your user, in a sandbox that keeps them out of sign-ins, keys, the keychain, browser profiles, the histories of the coding tools, and the board. Writing agents write only into their folder and the caches of build tools, not into the git data. They get no GitHub sign-in, and no network except their model. afk tries the sandbox before every start and does not start an agent that gets out. This stops mistakes and simple attacks. It is not a separation as strong as an own user or an own machine. The sandbox needs macOS; elsewhere afk starts only agents whose tool has a working sandbox of its own.
+**What an agent cannot reach.** Agents run as your user, in a sandbox that keeps them out of sign-ins, keys, the keychain, browser profiles, the histories of the coding tools, and the board. Writing agents write only into their folder and the caches of build tools, not into the git data. They get no GitHub sign-in, and no network except their model. With `internet = true` in `machine.toml` the agents that write, and the checks of the project, may reach any host, also in your home network, to download libraries and read documents. afk tries the sandbox before every start and does not start an agent that gets out. This stops mistakes and simple attacks. It is not a separation as strong as an own user or an own machine. The sandbox needs macOS; elsewhere afk starts only agents whose tool has a working sandbox of its own.
 
 What belongs to the machine is in `~/.config/afk/machine.toml`. All of it is optional:
 
@@ -157,6 +157,7 @@ What belongs to the machine is in `~/.config/afk/machine.toml`. All of it is opt
 update_itself = false        # restart with new code of afk once it is on main and its tests have passed;
                              # only if afk runs from a clean checkout of main. New code that does not
                              # start, or breaks down within an hour, is taken back
+internet = false             # true: agents that write, and the checks, may download from anywhere
 heavy_jobs = 1               # builds and full tests at the same time
 closed = ["~/notes"]         # more places closed to agents
 accepted_gaps = []           # ways out you accept: files, write, network, github, keychain

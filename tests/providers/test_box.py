@@ -1,8 +1,10 @@
 """The box is tried for real on macOS. Elsewhere the probe must say that there is none."""
 
+import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -88,6 +90,18 @@ def test_without_a_box_the_probe_finds_the_ways_out(made: Box) -> None:
 def test_a_probe_that_does_not_run_proves_nothing(made: Box) -> None:
     assert set(probe(["/bin/sh", "-c", "exit 1"], made, ENV)) == set(Gap)
     assert set(probe(["/no/such/program"], made, ENV)) == set(Gap)
+
+
+def test_with_internet_any_host_is_open_but_no_local_socket(
+    made: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(boxes, "HOSTS", ("example.com",))
+    online = replace(made, internet=True)
+    assert "(deny network*)" in made.rules()
+    assert "(deny network*)" not in online.rules()
+    assert "(deny network-outbound (remote unix))" in online.rules()
+    assert json.loads(probe_command(made, commands=True)[-1])["hosts"] == list(boxes.HOSTS)
+    assert json.loads(probe_command(online, commands=True)[-1])["hosts"] == []
 
 
 def test_a_server_elsewhere_opens_only_its_port(made: Box) -> None:

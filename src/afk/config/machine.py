@@ -59,6 +59,7 @@ class Machine:
     closed: tuple[str, ...] = ()
     writer: GithubApp | None = None
     reviewer: GithubApp | None = None
+    internet: bool = False  # agents that write, and the checks, may reach any host
     update_itself: bool = False  # follow the base branch of afk's own code
 
     def private(self) -> tuple[str, ...]:
@@ -90,7 +91,9 @@ def load_machine(path: Path) -> Machine:
 
 
 def parse_machine(doc: Mapping[str, object]) -> Machine:
-    known = {"accepted_gaps", "closed", "github", "heavy_jobs", "providers", "update_itself"}
+    known = {
+        "accepted_gaps", "closed", "github", "heavy_jobs", "internet", "providers", "update_itself",
+    }  # fmt: skip
     if unknown := doc.keys() - known:
         raise ConfigError(f"unknown settings: {', '.join(sorted(unknown))}")
     heavy, tables = doc.get("heavy_jobs", 1), doc.get("providers", {})
@@ -98,13 +101,22 @@ def parse_machine(doc: Mapping[str, object]) -> Machine:
         raise ConfigError("heavy_jobs must be 1 or more")
     if not isinstance(update := doc.get("update_itself", False), bool):
         raise ConfigError("update_itself must be true or false")
+    if not isinstance(internet := doc.get("internet", False), bool):
+        raise ConfigError("internet must be true or false")
     if not isinstance(tables, dict):
         raise ConfigError("write a provider as [providers.NAME]")
     providers = {name: _provider(name, table) for name, table in tables.items()}
     gaps, closed = _texts(doc, "accepted_gaps"), _texts(doc, "closed")
     writer, reviewer = _apps(doc.get("github", {}))
     return Machine(
-        providers, heavy, frozenset(gaps), tuple(closed), writer, reviewer, update_itself=update
+        providers,
+        heavy,
+        frozenset(gaps),
+        tuple(closed),
+        writer,
+        reviewer,
+        internet=internet,
+        update_itself=update,
     )
 
 

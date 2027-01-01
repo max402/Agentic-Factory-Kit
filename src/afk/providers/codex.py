@@ -124,8 +124,9 @@ class Codex:
 
 
 def _profile(box: Box) -> list[str]:
-    """Its own sandbox, which cannot be put into another one: no network, and closed places."""
-    places = {str(p): "deny" for p in (*box.closed(), Path(SECURITY))}
+    """Its own sandbox, which cannot be put into another one. Closed places stay closed."""
+    places = {str(p): "write" for p in box.writable()}  # the caches of build tools too
+    places |= {str(p): "deny" for p in (*box.closed(), Path(SECURITY))}
     places |= {str(p): "read" for p in box.git()}
     table = ", ".join(f"{json.dumps(p)} = {json.dumps(how)}" for p, how in places.items())
     base = ":workspace" if box.writes else ":read-only"
@@ -133,6 +134,7 @@ def _profile(box: Box) -> list[str]:
         'default_permissions="afk"',
         f"permissions.afk.extends={json.dumps(base)}",
         f"permissions.afk.filesystem={{{table}}}",
+        *(["permissions.afk.network.enabled=true"] if box.internet else []),
     ]
     return [part for setting in settings for part in ("-c", setting)]
 

@@ -49,7 +49,7 @@ def _own_box(box: Box) -> dict[str, object]:
         "failIfUnavailable": True,
         "allowUnsandboxedCommands": False,
         "autoAllowBashIfSandboxed": True,
-        "network": {"allowedDomains": [], "allowLocalBinding": True},
+        "network": {"allowedDomains": ["*"] if box.internet else [], "allowLocalBinding": True},
         "filesystem": files,
     }
     return {"sandbox": sandbox}

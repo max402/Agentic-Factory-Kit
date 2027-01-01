@@ -44,6 +44,7 @@ def run_checks(
         server="http://localhost",  # other programs on this machine, not the network
         private=private,
         temporary=Path(env["TMPDIR"]) if env.get("TMPDIR") else None,
+        internet=machine.internet,
     )
     child = {k: env[k] for k in (*KEEP, "PATH") if env.get(k)} | NO_GIT_LOGIN
     child |= {INSIDE: "1", "CI": "1", "GH_CONFIG_DIR": str(own / "no-login")}

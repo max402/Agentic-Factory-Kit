@@ -96,6 +96,7 @@ def test_a_provider_without_an_entry_is_the_tool_of_that_name(tmp_path: Path) ->
         ("heavy = 1", "unknown settings: heavy"),
         ("accepted_gaps = 'files'", "accepted_gaps"),
         ("closed = [1]", "closed must be a list"),
+        ("internet = 1", "internet must be true or false"),
         ("[providers.a]\nslot = 1", "unknown settings: providers.a.slot"),
         ("[providers.a]\nslots = true", "providers.a.slots has the wrong type"),
         ("[providers.a]\nslots = -1", "slots"),

@@ -144,7 +144,8 @@ class Crew:
         prompt = task.prompt + task.more(agent)
         if note := self.project.notes.get(task.role):
             prompt = f"{prompt}\n\nThe owner's rules for you in this project:\n{note}"
-        job = Job(prompt, agent.model, folder, logs, agent.effort, writes, private)
+        internet = writes and self.machine.internet
+        job = Job(prompt, agent.model, folder, logs, agent.effort, writes, private, internet)
         return replace(job, summaries=MOST_SUMMARIES) if task.role in WRITES else job
 
     def _going(self, task: Task, agents: Collection[Candidate]) -> tuple[Candidate, float] | None:

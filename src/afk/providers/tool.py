@@ -60,6 +60,7 @@ class Job:
     effort: str = ""
     writes: bool = False
     private: tuple[str, ...] = ()  # places closed to it besides the usual ones
+    internet: bool = False  # its commands may reach any host
     total: float = 2 * 3600  # seconds
     silent: float = 35 * 60  # without any output; a local model may think for half an hour
     # After so many summaries of its conversation it is stopped: it has lost too much by then, and
@@ -244,6 +245,7 @@ def box_of(provider: Provider, job: Job, env: Mapping[str, str]) -> Box:
         server=provider.url,
         keychain=not provider.url and not provider.key_file,
         temporary=Path(env["TMPDIR"]) if env.get("TMPDIR") else None,
+        internet=job.internet,
     )
 
 

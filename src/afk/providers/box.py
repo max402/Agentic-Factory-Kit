@@ -55,6 +55,7 @@ class Box:
     keychain: bool = False  # the tool itself signs in through it
     private: tuple[str, ...] = ()  # closed too, by this machine's settings
     temporary: Path | None = None  # the system's folder, for builds
+    internet: bool = False  # any host, for libraries and documents; local sockets stay closed
 
     def closed(self) -> list[Path]:
         # The system compares real paths, so links are followed first.
@@ -103,7 +104,7 @@ class Box:
     def _network(self) -> list[str]:
         # Local sockets lead to other programs of the owner, such as a key agent or containers.
         sockets = "(deny network-outbound (remote unix))"
-        if not self.server:
+        if self.internet or not self.server:
             names = _literal("/private/var/run/mDNSResponder")
             return [sockets, f"(allow network-outbound {names})"]
         rules = ["(deny network*)", '(allow network-bind network-inbound (local ip "localhost:*"))']
@@ -188,7 +189,7 @@ def probe_command(box: Box, *, commands: bool) -> list[str]:
         "closed": [str(p) for p in box.closed() if p != keychains],
         "keychains": str(keychains),
         "outside": [str(p) for p in (box.home, *box.git(), *([] if box.writes else [box.folder]))],
-        "hosts": HOSTS,
+        "hosts": () if box.internet else HOSTS,
         "commands": commands,
     }
     return [sys.executable, "-I", "-c", _PROBE, json.dumps(ask)]
