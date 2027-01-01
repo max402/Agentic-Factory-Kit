@@ -2,15 +2,12 @@
 
 ## Memory and plans
 
-- The memory and plans for this project live outside this repository, in `~/code/llm-memory/afk`. Start with `AGENTS.md` there, then `wiki/index.md`. The plans are in `raw/plans/`.
-- Read them before planning or changing anything here, and record plan changes and lasting decisions there.
+- Before work, read and follow `~/code/llm-memory/afk/AGENTS.md`, including the shared rules and wiki index it references. Follow those instructions for recording, committing and pushing memory.
 - They are private and this repository is public. Never commit, quote or copy their content into this repository, its issues or its pull requests.
 
 ## Commits and pushes
 
-- Do not push each small change, in any repository. Recording one answer from the owner is a small change. Commit it locally and push the collected commits together when a larger piece of work is finished or the owner asks for a push.
-- In `llm-memory`, commit directly on `main` and create no branches, but do not push after every answer or detail.
-- In this repository, collect small changes on a branch.
+- In this code repository, collect small changes on a branch. Push them together when a larger piece of work is finished or the owner asks for a push.
 
 ## Code
 
