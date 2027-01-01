@@ -49,6 +49,7 @@ class Around:
     machine: Machine = field(default_factory=Machine)
     # Not the one that runs, only one to ask why a ticket waits and what comes next.
     loop: Loop | None = None
+    runs: Path | None = None  # a folder for each run of an agent
 
     def name(self, number: int) -> str:
         return f"{self.project.key}-{number}"
@@ -68,6 +69,7 @@ def look_around(
         tuple(_plan(state / "usage", name, machine) for name in names),
         machine,
         loop,
+        own / "runs",
     )
 
 

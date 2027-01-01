@@ -25,6 +25,7 @@ from afk.engine.screens import (
     Work,
     seconds,
 )
+from afk.engine.transcript import Run, Transcript
 from afk.web import words
 from afk.web.html import Html, Part, el, join, linked
 
@@ -41,7 +42,7 @@ MOST_EVENTS = 60
 LONG = 400  # characters of a reason; the rest folds away
 
 
-def page(head: Head, here: str, title: str, *inside: Part) -> Html:
+def page(head: Head, here: str, title: str, *inside: Part, projects: Sequence[str] = ()) -> Html:
     around = head.around
     links = [
         el("a", name, href=path, aria_current="page" if path == here else None)
@@ -68,6 +69,7 @@ def page(head: Head, here: str, title: str, *inside: Part) -> Html:
                     el(
                         "div",
                         el("strong", around.project.key),
+                        _others(around.project.key, projects),
                         el("nav", links, aria_label="Screens"),
                         el("p", waits, el("span", _status(head)), id="status"),
                     ),
@@ -77,6 +79,11 @@ def page(head: Head, here: str, title: str, *inside: Part) -> Html:
             lang="en",
         ),
     )
+
+
+def _others(here: str, projects: Sequence[str]) -> Html | None:
+    links = [_link(f"/project/{key}", key) for key in projects if key != here]
+    return el("nav", links, aria_label="Other projects", class_="quiet") if links else None
 
 
 def _status(head: Head) -> str:
@@ -596,6 +603,7 @@ def ticket(around: Around, s: TicketScreen) -> list[Part]:
         if t.criteria
         else None,
         _section("What happened", _events(around, s.events)),
+        _section("What the agents did", _rows(_run(r, now) for r in s.runs)) if s.runs else None,
     ]
     narrow = [
         _section(
@@ -617,11 +625,46 @@ def ticket(around: Around, s: TicketScreen) -> list[Part]:
                 t.lane.value, "Careful: more reviews")),
         ),
         _section("Used so far", el("p", f"{words.amount(s.tokens)} tokens")) if s.tokens else None,
+        _section("Took", el("p", words.lasted(s.took))) if s.took is not None else None,
         _section("Last change", el("p", words.when(seconds(s.events[-1].at), now)))
         if s.events
         else None,
     ]  # fmt: skip
     return [el("p", _link("/board", "Back to the board"), class_="back"), _columns(wide, narrow)]
+
+
+def _run(r: Run, now: float) -> tuple[Part, Part]:
+    what = words.ACTIONS.get(r.action, r.action)
+    who = el("span", r.agent, " ", words.when(r.begun, now), class_="quiet")
+    return _link(f"/run/{r.name}", what), who
+
+
+def run(around: Around, t: Transcript) -> list[Part]:
+    r, heads = t.run, {"says": "Says", "does": "Does", "sees": "Sees"}
+    back = f"Back to {around.name(r.ticket)}"
+    rows = [
+        el(
+            "li",
+            el("div", heads[s.what], class_="quiet"),
+            el("div", s.text, class_="text")
+            if s.what == "says"
+            else el("details", el("summary", _first_line(s.text)), el("pre", s.text)),
+        )
+        for s in t.said
+    ]
+    earlier = el("p", f"{t.left_out} earlier entries are left out.", class_="quiet")
+    return [
+        el("p", _link(f"/ticket/{r.ticket}", back), class_="back"),
+        el("h1", f"{words.ACTIONS.get(r.action, r.action)}: {r.agent or 'an agent'}"),
+        el("p", words.when(r.begun, around.now), class_="quiet"),
+        earlier if t.left_out else None,
+        el("ol", *rows, class_="events") if rows else el("p", "Nothing was written yet."),
+    ]
+
+
+def _first_line(text: str) -> str:
+    line = text.split("\n", 1)[0]
+    return line if len(line) <= 120 else f"{line[:120]}…"
 
 
 def _part(around: Around, t: Ticket) -> Html:
@@ -735,6 +778,13 @@ def results(r: Results) -> list[Part]:
     return [
         el("h1", title),
         el("p", at_once) if at_once else None,
+        el(
+            "p",
+            f"Half of them took no longer than {words.lasted(r.lead)}, from the first work"
+            " on the code to the end.",
+        )
+        if r.lead is not None
+        else None,
         el(
             "div",
             _chart("Tickets finished", r.days, [d.finished for d in r.days]),

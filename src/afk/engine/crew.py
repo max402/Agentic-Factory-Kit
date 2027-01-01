@@ -46,6 +46,7 @@ from afk.workspace.git import GitError, Workspace
 
 WRITES = {Role.DEV, Role.SENIOR_DEV}
 MOST_SUMMARIES = 3  # of one conversation, before somebody else goes on with the work
+TASK = "task.md"  # the whole prompt, for a writer whose conversation was summed up
 RULES = "AGENTS.md"  # in the project's root
 LONGEST_RULES = 32_000  # characters, because every run reads them
 COMMANDS = WRITES | {Role.QA}  # may run programs in the checkout; all others only read
@@ -249,7 +250,10 @@ class Crew:
             [(s.name, s.body, str(copies / s.name) if len(s.files) > 1 else "") for s in full],
             [(s.name, s.description, str(copies / s.name / PAGE)) for s in listed],
         )
-        reads = copies if listed or any(len(s.files) > 1 for s in full) else None
+        if task.role in WRITES:  # a summary of the conversation loses what the ticket says exactly
+            system = "\n\n".join(filter(None, (system, prompts.read_again(copies / TASK))))
+        files = listed or any(len(s.files) > 1 for s in full)
+        reads = copies if files or task.role in WRITES else None
         job = Job(
             prompt, agent.model, folder, logs, agent.effort, writes, private,
             system=system, reads=reads,
@@ -295,6 +299,7 @@ class Crew:
         about["skills"] = [self._version(s) for s in skills]
         if job.reads:
             _lay_out(job.reads, skills)
+            (job.reads / TASK).write_text(job.prompt, encoding="utf-8")
         (job.logs / AGENT).write_text(json.dumps(about), encoding="utf-8")
         reply = run(tool_of(provider), provider, job, self.env, used_up, slot)
         return self._done(agent, provider, job, reply, begun)
@@ -421,6 +426,7 @@ class Crew:
 
 def _lay_out(folder: Path, skills: Sequence[Skill]) -> None:
     shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
     for one in skills:
         for name, text in one.files.items():
             path = folder / one.name / name

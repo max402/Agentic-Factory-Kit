@@ -37,12 +37,14 @@ from afk.forge.issues import Copies, asks_as, copy_now
 from afk.forge.pulls import Pulls
 from afk.forge.sync import MirrorPlan, catch_up, import_issues
 from afk.machine.login import AtLogin
+from afk.machine.processes import leave_running
 from afk.providers.catalog import STEERING, tool_of
 from afk.providers.tool import talk
 from afk.workspace.code import OwnCode
 from afk.workspace.git import Workspace, tracked
 
 OWN_KEY = "AFK"  # the project in which afk works on itself
+CHECKOUT = "checkout"  # a file in the loop's folder: where the project is
 LEAST_ROOM = 10 * 1024**3  # bytes on the disk for one more checkout
 
 
@@ -62,9 +64,10 @@ def loop_of(desk: Desk) -> Loop:
     project, machine = desk.project, load_machine(machine_file())
     main, folder = main_checkout(desk.args.project), Places.of(project.key).work
     work, pulls = Workspace(main, folder, project.base), None
-    if project.repo and machine.writer and machine.reviewer:
+    reviewer = machine.reviewer if project.pull_requests else machine.writer
+    if project.repo and machine.writer and reviewer:
         writer = SignedIn(machine.writer, project.repo)
-        pulls = Pulls(project.repo, project.base, writer, SignedIn(machine.reviewer, project.repo))
+        pulls = Pulls(project.repo, project.base, writer, SignedIn(reviewer, project.repo))
         work = replace(work, login=writer.git_login)
     return Loop(
         desk.board,
@@ -131,8 +134,16 @@ def _state(desk: Desk) -> Path:
     return state_folder() / "loops" / desk.project.key.lower()
 
 
+def remember_checkout(start: Path, key: str) -> None:
+    """So that the dashboard finds all projects of this machine."""
+    folder = state_folder() / "loops" / key.lower()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / CHECKOUT).write_text(str(main_checkout(start).resolve()), encoding="utf-8")
+
+
 def _run(desk: Desk) -> int:
     loop = loop_of(desk)
+    remember_checkout(desk.args.project, desk.project.key)
     if desk.args.only_proofs:
         loop.forge, loop.only_proofs = None, True  # it pushes nothing, so it needs no way out
     elif isinstance(loop.forge, Pulls):
@@ -239,6 +250,28 @@ def _restart(desk: Desk) -> None:
             desk.say({"restarted": True}, said)
             return
     raise ConfigError(f"the loop has not come back; see {_state(desk)}")
+
+
+def _start(desk: Desk) -> None:
+    """The loop in the background, until `afk stop` or the next start of the machine."""
+    switches, folder = Switches(_state(desk)), _state(desk)
+    if pid := switches.running():
+        desk.say({"process": pid, "started": False}, f"runs already, as process {pid}")
+        return
+    loop_of(desk)  # a wrong setting is said here and not in the log
+    folder.mkdir(parents=True, exist_ok=True)
+    log = folder / "loop.log"
+    command = [sys.executable, "-P", "-m", "afk.cli.main"]
+    command += ["--project", str(main_checkout(desk.args.project).resolve()), "run"]
+    pid = leave_running(command, log)
+    for _ in range(40):
+        time.sleep(0.25)
+        if switches.running() == pid:
+            said = f"runs as process {pid} and writes to {log}"
+            desk.say({"process": pid, "started": True}, said)
+            return
+    said = log.read_text(encoding="utf-8", errors="replace").strip()[-500:]
+    raise ConfigError(f"the loop did not start: {said or 'see ' + str(log)}")
 
 
 def _stop(desk: Desk) -> None:
@@ -362,7 +395,10 @@ def _brief(desk: Desk) -> None:
     desk.say({"brief": text}, text or "there is none; `afk session --first` leads to one")
 
 
-def add(command: Callable[..., argparse.ArgumentParser], into: Any) -> None:  # noqa: ANN401
+def add(  # noqa: PLR0915  one after the other
+    command: Callable[..., argparse.ArgumentParser],
+    into: Any,  # noqa: ANN401
+) -> None:
     run = command(into, "run", _run, "work on the tickets until `afk stop`")
     run.add_argument("--until-done", action="store_true", help="end when nothing is left to do")
     run.add_argument(
@@ -370,6 +406,7 @@ def add(command: Callable[..., argparse.ArgumentParser], into: Any) -> None:  # 
         action="store_true",
         help="only add the missing proofs to tickets that are ready otherwise, then end",
     )
+    command(into, "start", _start, "the same in the background, until `afk stop`")
     command(into, "status", _status, "what runs, and why each open ticket is where it is")
     watch = command(into, "watch", _watch, "what afk would do now; starts and changes nothing")
     watch.add_argument("--no-import", action="store_true", help="do not read GitHub before")

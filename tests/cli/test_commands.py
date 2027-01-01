@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -158,3 +159,25 @@ def test_the_skills_lead_to_the_commands(afk: Say, tmp_path: Path) -> None:
     text = (tmp_path / "skills/afk-daily/SKILL.md").read_text(encoding="utf-8")
     assert text.startswith("---\nname: afk-daily\n")
     assert "afk session" in text
+
+
+def test_start_leaves_the_loop_running_until_stop(afk: Say, shop: Path, tmp_path: Path) -> None:
+    code, _, error = afk("start")
+    assert code == 1
+    assert "no way to GitHub" in error
+    subprocess.run(["git", "init", "-q", "--bare", str(tmp_path / "origin.git")], check=True)
+    git = ["git", "-C", str(shop), "remote", "add", "origin", str(tmp_path / "origin.git")]
+    subprocess.run(git, check=True)
+    try:
+        code, out, error = afk("start")
+        assert code == 0, error
+        assert "runs as process" in out
+        assert "runs already" in afk("start")[1]
+        assert "The loop runs as process" in afk("status")[1]
+    finally:
+        assert "stops" in afk("stop")[1]
+    for _ in range(100):
+        if "does not run" in afk("status")[1]:
+            return
+        time.sleep(0.1)
+    raise AssertionError("it still runs")

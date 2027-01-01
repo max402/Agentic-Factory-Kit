@@ -80,6 +80,7 @@ from afk.engine.checks import Checked
 from afk.engine.cost import RAN, WASTED, used
 from afk.engine.crew import Done, Nobody, Task
 from afk.engine.health import Health, Improve, lessons_for, propose
+from afk.engine.plans import OF_A_SPLIT, SLICED, Plans
 from afk.engine.report import SPLIT, UNPROVEN
 from afk.engine.wiki import pages_for
 from afk.machine.processes import AGENT, end_left_over, goes_on
@@ -87,7 +88,6 @@ from afk.providers.tool import Outcome, Reply
 from afk.workspace.git import Workspace
 
 WHO = "afk"
-OF_A_SPLIT = "of_a_split"  # notes a story that afk made for the parts of a split
 CHECKED = "checked"  # board events that are no part of the history
 REFRESHED = "refreshed"  # got the repaired base branch, once for each commit
 WITHDRAWN = "withdrawn"  # its pull request is closed
@@ -213,10 +213,15 @@ class Loop:
     _close_after: dict[int, float] = field(default_factory=dict)
     _closed: set[int] = field(default_factory=set)
     health: Health = field(init=False)
+    plans: Plans = field(init=False)
     stories: dict[int, int] = field(default_factory=dict)  # feature -> the story it goes into
 
     def __post_init__(self) -> None:
         self.health = Health(self.board, self.crew, self.work.main, self.logs, self.clock)
+        places, key = self.project.plans, self.project.key
+        self.plans = Plans(
+            self.board, self.crew, places, self.work.main, self.logs, key, self.clock
+        )
 
     @property
     def project(self) -> Project:
@@ -412,13 +417,14 @@ class Loop:
         if self.only_proofs:
             return False
         found = self.health.look(self.project.health_hours, self._beside, self.improve)
+        found += self.plans.look(self.project.plans_hours, self._beside)
         for words in found:
             self.say(words)
         return bool(found)
 
     def _close_dropped(self) -> bool:
         """Closes the pull requests of tickets that were dropped, or split after work on them."""
-        if not self.forge:
+        if not self.forge or not self.project.pull_requests:
             return False
         happened = False
         for n in [n for n, f in self._closing.items() if f.done()]:
@@ -1062,7 +1068,9 @@ class Loop:
             return own
         if between and self.project.checks and own.ci is Ci.GREEN:
             return replace(own, between=True)
-        number = self._publish(self.forge, ticket, commit)
+        where = f"branch {self.work.branch(ticket.number)}"
+        if self.project.pull_requests:
+            where = f"pull request {self._publish(self.forge, ticket, commit)}"
         if own.ci not in {Ci.GREEN, Ci.NONE}:
             return own
         self._checked[commit] = own
@@ -1072,7 +1080,7 @@ class Loop:
             self._checked.pop(commit, None)
             raise Conflict
         if ci is Ci.PENDING:
-            raise Later(f"CI is running for pull request {number}")
+            raise Later(f"CI is running for {where}")
         self._checked.pop(commit, None)
         both = "\n".join(x for x in (own.output, said) if x)
         return Checked(own.ci if ci is Ci.NONE else ci, both)
@@ -1095,7 +1103,7 @@ class Loop:
         return f"{self.name(ticket.number)}: {ticket.title}"
 
     def _tell(self, ticket: Ticket, commit: str, words: Sequence[Word]) -> None:
-        if self.forge and words:
+        if self.forge and self.project.pull_requests and words:
             self.forge.tell(self._publish(self.forge, ticket, commit), words)
 
     def _words(self, events: Sequence[Entry], commit: str) -> list[Word]:
@@ -1410,6 +1418,8 @@ class Loop:
     def _shape(self, ticket: Ticket, logs: Path) -> Work:
         if asked := self._unproven(ticket):
             return self._prove(ticket, asked, logs)
+        if self._needs_slicing(ticket):
+            return self._slice(ticket, logs)
         n, turn = ticket.number, self._next_turn()
         last = self.board.events(n)[-1]
         wrong = last.why if last.what == "failed" else ""
@@ -1418,13 +1428,15 @@ class Loop:
             for name, p in self.project.qa.items()
             if self._can_try(name)
         }
-        parent, may_split = ticket.part_of, not self._is_a_part(ticket)
+        sliced = _last(self.board.events(n), SLICED)
+        parent, may_split = ticket.part_of, not (sliced or self._is_a_part(ticket))
         text = prompts.ticket_text(ticket, self.name(n))
         if parent:
             whole = prompts.ticket_text(self.board.ticket(parent), self.name(parent))
             text += f"\n\nIt is one part of this bigger one. Work out only the part.\n\n{whole}"
             text += self._earlier(ticket)
         text += self._background(ticket)
+        text += prompts.guide(str(sliced.get("guide") or "") if sliced else "")
         text += prompts.product(self.board.brief())
         prompt = prompts.shape(text, wrong, profiles, self._levels(), may_split=may_split)
         has = [c.id for c in ticket.criteria]
@@ -1446,6 +1458,47 @@ class Loop:
             if unknown := [p for p in wanted if p not in profiles]:
                 raise answers.BadAnswerError(f"there is no QA profile {', '.join(unknown)}")
             return lambda: self._shaped(n, done, shaped)
+
+        return work
+
+    def _needs_slicing(self, ticket: Ticket) -> bool:
+        """The architect looks at each new wish first. What afk has found itself is small."""
+        if not self.project.roles.get(Role.ARCHITECT) or ticket.kind is Kind.BUG:
+            return False
+        if ticket.discovered_from or self._is_a_part(ticket):
+            return False
+        return not _last(self.board.events(ticket.number), SLICED)
+
+    def _slice(self, ticket: Ticket, logs: Path) -> Work:
+        n, turn = ticket.number, self._next_turn()
+        last = self.board.events(n)[-1]
+        wrong = last.why if last.what == "failed" else ""
+        text = prompts.ticket_text(ticket, self.name(n)) + self._background(ticket)
+        text += prompts.product(self.board.brief())
+        has = [c.id for c in ticket.criteria]
+        prompt = prompts.slice_up(text, wrong, has_criteria=bool(has))
+
+        def work() -> Apply:
+            try:
+                path = self.work.prepare(n)
+            except BaseException:
+                turn[1].set()
+                raise
+            done = self._run(Task(Role.ARCHITECT, prompt, path, 1, (), logs), turn)
+            shaped, guide = answers.read_slices(done.reply.text, has)
+            if shaped.parts and self.work.started(n):
+                raise answers.BadAnswerError("work on it has begun, so it is not split any more")
+
+            def apply() -> None:
+                self._note_run(n, Role.ARCHITECT, done)
+                if self.board.ticket(n).state is not State.SHAPING:
+                    self.board.note(n, WHO, "dropped", "the owner has moved it in the meantime")
+                elif shaped.parts:
+                    self._split(ticket, done.agent.name, shaped.parts, shaped.why)
+                else:
+                    self.board.note(n, done.agent.name, SLICED, shaped.why, {"guide": guide})
+
+            return apply
 
         return work
 
@@ -1668,8 +1721,12 @@ class Loop:
             self.board.add(rest, who, f"left over from {self.name(n)}")
         self.board.move(n, State.READY, WHO, "worked out")
 
+    def _decider(self) -> Role:
+        """Who finds the way out of a dead end: whoever sees the whole project."""
+        return Role.ARCHITECT if self.project.roles.get(Role.ARCHITECT) else Role.ANALYST
+
     def _decide(self, ticket: Ticket, step: Step, logs: Path, tries: int) -> Work:
-        n, turn = ticket.number, self._next_turn()
+        n, turn, role = ticket.number, self._next_turn(), self._decider()
         events = self.board.events(n)
         asked = _to_settle(events)
         past = [f"{e.at} {e.who}: {e.what} {e.why[:300]}" for e in events][-40:]
@@ -1690,7 +1747,7 @@ class Loop:
             except BaseException:
                 turn[1].set()
                 raise
-            done = self._run(Task(Role.ANALYST, prompt, path, 1, (), logs), turn)
+            done = self._run(Task(role, prompt, path, 1, (), logs), turn)
             choice = answers.read_choice(done.reply.text, has, may_split=may_split)
             return lambda: self._decided(ticket, step, choice, done)
 
@@ -1701,7 +1758,7 @@ class Loop:
     ) -> None:
         n, who = ticket.number, done.agent.name if done else WHO
         if done:
-            self._note_run(n, Role.ANALYST, done)
+            self._note_run(n, self._decider(), done)
         if choice.parts and done:
             words = f"{CHOICES['split']}: {'; '.join(p.title for p in choice.parts)}"
             asked = choice.question or step.reason
@@ -1767,7 +1824,7 @@ class Loop:
     def _merge_it(self, ticket: Ticket, commit: str, words: Sequence[Word]) -> str:
         """The commit in the base branch. Empty: the base branch has moved."""
         n, title, keep = ticket.number, self._title(ticket), ticket.kind is Kind.STORY
-        if not self.forge or n in self.stories:
+        if not self.forge or n in self.stories or not self.project.pull_requests:
             return self.work.merge(n, title, keep=keep)
         number = self._publish(self.forge, ticket, commit)
         if not self.work.merged(n):

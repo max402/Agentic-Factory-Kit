@@ -157,3 +157,13 @@ def _copy(process: subprocess.Popen[bytes], out: IO[bytes]) -> None:
         while process.stdout and (part := os.read(process.stdout.fileno(), 65536)):
             out.write(part)
             out.flush()
+
+
+def leave_running(command: Sequence[str], log: Path) -> int:
+    """Starts a program that outlives this one and its terminal. Returns its process."""
+    with log.open("ab") as out:
+        started = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True
+        )
+    started.returncode = 0  # nobody waits for it, and Python would complain about that
+    return started.pid

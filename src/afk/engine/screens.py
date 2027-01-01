@@ -3,6 +3,7 @@
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
+from statistics import median
 
 from afk.board.store import DECISION, HISTORY, Board, BoardError, Decision, Entry, Talk
 from afk.domain.lifecycle import FINISHED, Role, State
@@ -11,6 +12,7 @@ from afk.domain.staffing import Candidate
 from afk.domain.tickets import Kind, Ticket
 from afk.engine.around import Around, Plan, blocked, role_of, runner
 from afk.engine.report import MARK, OWNER, Report, collect
+from afk.engine.transcript import Run, Transcript, runs_of, transcript
 
 DAY = 86400.0
 DAYS = 14  # that the results look back
@@ -112,6 +114,8 @@ class TicketScreen:
     events: list[Entry]
     tokens: int
     built: tuple[str, ...]  # its tasks that are done
+    runs: list[Run] = field(default_factory=list)
+    took: float | None = None  # seconds from the first work on the code to its end
 
 
 @dataclass
@@ -139,6 +143,7 @@ class Results:
     agents: list[AgentResult]
     finished: int
     at_once: int  # of those, how many no review has sent back
+    lead: float | None = None  # the middle one of their times, in seconds
 
 
 def seconds(at: str) -> float:
@@ -306,7 +311,30 @@ def ticket(board: Board, around: Around, number: int) -> TicketScreen:
         events,
         sum(_tokens(e) for e in events if e.what in RUNS),
         this.tasks if this.state is State.DONE else board.built(number),
+        runs_of(around.runs, number) if around.runs else [],
+        _times(board).get(number),
     )
+
+
+def run(around: Around, name: str) -> Transcript:
+    found = transcript(around.runs, name) if around.runs else None
+    if not found:
+        raise Missing(f"there is no run {name}")
+    return found
+
+
+def _times(board: Board) -> dict[int, float]:
+    """How long each finished ticket took, from the first work on the code to its end."""
+    begun, took = dict[int, float](), dict[int, float]()
+    for e in board.noted("moved"):
+        state = e.detail.get("state")
+        if not isinstance(state, list):
+            continue
+        if state[-1] == State.BUILDING:
+            begun.setdefault(e.ticket, seconds(e.at))
+        elif state[-1] == State.DONE and e.ticket in begun:
+            took[e.ticket] = seconds(e.at) - begun[e.ticket]
+    return took
 
 
 def _proofs(events: Iterable[Entry]) -> dict[str, str]:
@@ -352,7 +380,11 @@ def results(board: Board, around: Around) -> Results:
         if day := days.get(datetime.fromisoformat(talk.at).astimezone().date()):
             day.talked += talk.minutes or 0
     order = sorted(agents.values(), key=lambda a: -a.runs)
-    return Results(list(days.values()), order, len(done), len(done - back))
+    # A story is only put together, its features hold the work.
+    tickets, took = board.tickets(), _times(board)
+    times = [took[n] for n in done if n in took and tickets[n].kind is not Kind.STORY]
+    lead = median(times) if times else None
+    return Results(list(days.values()), order, len(done), len(done - back), lead)
 
 
 def _count(agent: AgentResult, run: Entry) -> None:

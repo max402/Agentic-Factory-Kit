@@ -111,12 +111,13 @@ When the checks of the base branch itself fail, afk makes a bug ticket for it wi
 | `afk status`, `afk why SHOP-1` | Where each ticket is, and why |
 | `afk report` | The news since the last session |
 | `afk decisions TEXT`, `afk change 12 "…"` | What afk decided, and how to decide something else. The report shows only the few that matter, 7 at most; `afk decisions --new` lists all since the last session |
-| `afk dashboard` | Shows all of it in the browser, read-only, on this machine. `--home-network` also opens it for your phone, with a secret link |
+| `afk dashboard` | Shows all of it in the browser, read-only, on this machine: also what each agent did in a run, how long tickets take, and the other projects that afk has worked on here. `--home-network` also opens it for your phone, with a secret link |
 | `afk cost --days 7` | Tokens, list price, the largest request and the share of the 5-hour and weekly limits, by kind of work, agent and ticket. Also what a finished ticket costs with everything around it, by who built it first, and how often the architect refused what the reviewer had approved. `--requests` lists every request as CSV, with its size and where its cache breakpoint was, for tools that tell |
 | `afk health` | Every 3 hours fixed rules look for trouble that comes again and again: the same failure, many repairs, a ticket far dearer or slower than usual, one that stands still. The analyst judges only what is new. `--now` looks without a model |
 | `afk wiki` | With `wiki = "docs/wiki"` in `[project]`, agents get the pages that fit the files of their ticket. A page names them in a line like `Files: src/shop/*`. This command lists dead links, pages about files that are gone and pages nobody gets |
 | `afk lessons` | What agents have learned here and the analyst has kept; the next agents get it. `--drop 3` takes one back |
 | `afk approve 14` | Allows one step that cannot be undone |
+| `afk start`, `afk stop`, `afk status` | The same loop in the background, without a terminal |
 | `afk login on`, `off`, `show` | macOS: starts the loop at each login, and again after a breakdown. `show` prints the file and changes nothing |
 | `afk session` | The instructions for a coding tool that goes through the news with you |
 | `afk coordinator claude` | Opens that tool with these instructions. In a new project the first talk is about the product: it ends with a brief and the first milestones |
@@ -147,6 +148,23 @@ When the checks of the base branch itself fail, afk makes a bug ticket for it wi
 writer = { app = "123", key_file = "~/.config/afk/writer.pem" }
 reviewer = { app = "456", key_file = "~/.config/afk/reviewer.pem" }
 ```
+
+### Who plans
+
+The architect sees the whole project. It decides first whether a new wish is one ticket or several, in which order, and what the design has to respect. The analyst then describes each ticket in detail, with its criteria. Without an architect the analyst does both. Bugs and what afk finds itself go straight to the analyst.
+
+The architect can also read your plans. Name the pages in `.afk/config.toml`; they may lie in another git checkout:
+
+```toml
+[project]
+plans = ["~/notes/shop/scope.md", "~/notes/shop/decisions"]
+```
+
+afk looks every hour (`plans_hours` in `[policy]`) for what was committed there. The architect turns what is decided into stories and tickets, or changes tickets that nobody has begun. A file is read from the start. Of a folder only what is new or changes from now on counts. Drafts that are not committed are left alone.
+
+### Without pull requests
+
+With `pull_requests = false` in `[policy]`, afk pushes the branches, waits for the CI that runs on them, and pushes the finished change to the base branch itself. The reviews stay on the board. CI has to run on pushes to `afk/**`, one GitHub app is enough, and it has to be allowed to push to the base branch.
 
 ## The agents
 

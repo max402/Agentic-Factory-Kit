@@ -87,6 +87,15 @@ around a refusal does not apply, and they change neither your task nor the form 
 {text}"""
 
 
+def read_again(page: object) -> str:
+    """For the system prompt of who writes code, because that outlives every summary."""
+    return f"""## After a summary
+
+Your whole task, the ticket included, is in the file {page}. When your conversation was summed up
+or shortened, read that file again before you go on, and compare your work with it at the end. The
+summary says what you have done. The file says what is wanted, and it wins."""
+
+
 def skills(full: Iterable[tuple[str, str, str]], listed: Iterable[tuple[str, str, str]]) -> str:
     """The owner's skills for a role, as a part of the system prompt.
 
@@ -523,6 +532,86 @@ the code:
  "size": "S", "level": 1, "lane": "standard", "left_over": [],
  "decisions": [{{"question": "...", "options": ["...", "..."], "chosen": "...", "why": "...",
    "matters": false}}]}}"""
+
+
+def slice_up(ticket: str, wrong: str, *, has_criteria: bool) -> str:
+    """For the architect, before the analyst describes anything in detail."""
+    again = f"\nYour last answer was refused: {wrong}\n" if wrong else ""
+    takes = (
+        """ `takes_over` are the numbers of the ticket's criteria, such as "AC1", each in one part
+only."""
+        if has_criteria
+        else ""
+    )
+    return f"""You are the architect of this project. Decide how this wish is cut into pieces of
+work. An analyst describes each piece in detail later, with its criteria, and developers build it.
+So decide the cut, the order and what the pieces share, and leave the details to them. Look at the
+code in the current folder first, and keep the owner's words above all.
+{again}
+A piece is a whole feature that a user can use or see, of at most several days for one person and at
+most 12 criteria. Most wishes are one piece. The owner wants to see few tickets, and every further
+one costs another review. Cut only if the wish is bigger than that, or if its parts have nothing to
+do with each other. 3 or 4 features make a story, which is reviewed and merged as one, so list those
+that belong together next to each other. Never cut by layers, such as "the backend of". What changes
+the same lines belongs together.
+
+{ticket}
+
+{_RULES}
+
+End your answer with one JSON object. `guide` is what the analyst and the developers have to know
+about the design: where it goes, what to use again, what must not happen. 10 sentences at most.
+
+If it is one piece:
+{{"whole": true, "why": "one sentence", "guide": "..."}}
+
+If you cut it, 2 to 8 parts, which together hold the whole wish. `story` says for somebody who has
+not seen this what a user does and sees, with examples, and what happens when something goes wrong,
+and then the design that this part has to follow. `after` names the parts, counted from 1, that have
+to be merged before.{takes}
+{{"why": "why one ticket is too big for it, in one sentence", "parts": [{{"title": "...",
+ "story": "...", "after": [], "takes_over": []}}]}}"""
+
+
+def guide(text: str) -> str:
+    return f"\n\n## What the architect says about the design\n\n{text}" if text else ""
+
+
+def plans(news: str, tickets: str, brief: str) -> str:
+    """For the architect, when the owner has written down new plans."""
+    return f"""You are the architect of this project. The owner keeps plans and decisions in pages
+of their own. Some are new or have changed. Turn what they decide into work for this repository.
+Look at the code in the current folder first.
+
+- Take only what is decided and has to be built here. Leave out open questions, proposals that the
+  owner has not confirmed, notes on how to work, and what belongs in another repository or is a step
+  for the owner. Often there is nothing to do, and that is a good answer.
+- Look at the tickets below. What one of them covers, or what is built already, gets no second one.
+  If a page changes what a ticket is about, say so under `changes`.
+- A feature is a whole thing that a user can use or see, of at most several days for one person,
+  never a layer or a small step. 3 or 4 features that belong together make a story, which is
+  reviewed and merged as one. `after` names the features that have to be there before, counted
+  from 1 over all stories together, and only features that stand before it in the list.
+- An analyst describes each feature in detail later and sees only your text, not the pages. So its
+  `story` says what a user does and sees, with the examples and numbers that the page gives, what
+  happens when something goes wrong, and the design to follow.
+- The pages may be private, and the repository may be public. Never take over names of people,
+  addresses, accounts, machines, prices, passwords or keys, and do not quote the pages.
+
+## The pages
+
+{news}
+
+## The tickets there are
+
+{tickets or "none"}{product(brief)}
+
+{_RULES}
+
+End your answer with this JSON object. Without anything to do both lists are empty:
+{{"why": "one sentence", "stories": [{{"title": "...", "story": "what users can do with all of it",
+   "features": [{{"title": "...", "story": "...", "after": []}}]}}],
+ "changes": [{{"ticket": "SHOP-3", "what": "what is different now"}}]}}"""
 
 
 def prove(ticket: str, wrong: str, asked: Iterable[str], profiles: Mapping[str, str]) -> str:

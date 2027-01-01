@@ -451,3 +451,31 @@ def test_all_skills_of_a_role_together_have_a_limit(world: World) -> None:
     committed(world, {f"{n}/SKILL.md": page(n, body) for n in "abc"})
     with pytest.raises(Nobody, match="of reviewer have 60000 characters together"):
         skilled(world, A, "a", "b", "c").start(world.task(Role.REVIEWER))
+
+
+@pytest.mark.parametrize("agent", [A, B])
+def test_a_writer_can_read_its_task_again_after_a_summary(world: World, agent: Candidate) -> None:
+    logs, seen = world.work.parent / "run-again", list[str]()
+    crew = world.crew({Role.DEV: (agent,)})
+    page = Path(world.env["HOME"]).resolve() / ".afk" / "run-skills" / logs.name / "task.md"
+    real = tools.run
+
+    def look(*given: object, **more: object) -> Reply:
+        seen.append(page.read_text(encoding="utf-8"))
+        return real(*given, **more)  # type: ignore[arg-type]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(crews, "run", look)
+        done = crew.start(Task(Role.DEV, "AC1: the price is 5", world.work, logs=logs))
+    assert done.reply.outcome is Outcome.OK
+    assert "AC1: the price is 5" in seen[0]
+    system = logs / "own" / "system.md"
+    said = system.read_text(encoding="utf-8") if system.exists() else sent(logs)
+    assert str(page) in said
+    assert not page.parent.exists()
+
+
+def test_who_only_reads_gets_no_copy_of_the_task(world: World) -> None:
+    logs = world.work.parent / "run-read"
+    world.crew({Role.REVIEWER: (A,)}).start(Task(Role.REVIEWER, "judge", world.work, logs=logs))
+    assert not (logs / "own" / "system.md").exists()

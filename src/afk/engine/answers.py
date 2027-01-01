@@ -251,6 +251,16 @@ def _read_parts(data: Mapping[str, Any], criteria: Sequence[str]) -> Shaped:
     return Shaped({}, parts=parts, why=str(data.get("why") or ""))
 
 
+def read_slices(text: str, criteria: Sequence[str] = ()) -> tuple[Shaped, str]:
+    """The parts, or none if it stays one ticket, and what the architect says about the design."""
+    data = last_object(text)
+    if data.get("parts"):
+        return _read_parts(data, criteria), ""
+    if data.get("whole") is not True:
+        raise BadAnswerError("the answer has neither `whole` nor `parts`")
+    return Shaped({}, why=str(data.get("why") or "")), str(data.get("guide") or "").strip()
+
+
 def read_shape(text: str, criteria: Sequence[str] = (), *, may_split: bool = True) -> Shaped:
     """`criteria`: the numbers of those that the ticket has already."""
     data = last_object(text)

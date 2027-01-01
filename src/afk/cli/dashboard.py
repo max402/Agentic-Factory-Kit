@@ -4,13 +4,13 @@ import argparse
 import secrets
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from afk.board.reading import read_only
 from afk.board.store import Board
-from afk.cli.work import loop_of
+from afk.cli.work import CHECKOUT, loop_of, remember_checkout
 from afk.config.machine import load_machine, machine_file, state_folder
 from afk.config.project import Places, Project, load
 from afk.engine.around import Around, look_around
@@ -47,9 +47,19 @@ def site_of(args: argparse.Namespace, secret: str = "") -> Site:
             loop = loop_of(Seat(project, board, args))
             yield board, look_around(project, load_machine(machine_file()), state_folder(), loop)
 
-    with look():  # a wrong setting should be told here and not in the browser
-        pass
     return Site(look, path, secret)
+
+
+def known_projects() -> dict[str, Site]:
+    """Those whose loop or dashboard ran on this machine and that can still be shown."""
+    found = {}
+    for file in sorted((state_folder() / "loops").glob(f"*/{CHECKOUT}")):
+        with suppress(OSError, ValueError):
+            args = argparse.Namespace(project=Path(file.read_text(encoding="utf-8").strip()))
+            key, site = load(args.project).key, site_of(args)
+            if key.lower() == file.parent.name and site.board.exists():
+                found[key] = site
+    return found
 
 
 def add(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -64,7 +74,11 @@ def add(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None
 def show(args: argparse.Namespace) -> int:
     try:
         secret = secret_in(state_folder() / "dashboard.key") if args.home_network else ""
-        server = Server(("" if secret else "127.0.0.1", args.port), site_of(args, secret))
+        site = replace(site_of(args, secret), projects=known_projects)
+        with site.look():  # a wrong setting should be told here and not in the browser
+            pass
+        remember_checkout(args.project, load(args.project).key)
+        server = Server(("" if secret else "127.0.0.1", args.port), site)
     except (ValueError, OSError) as error:
         print(f"afk: {error}", file=sys.stderr)
         return 1

@@ -2,10 +2,12 @@
 
 import argparse
 import http.client
+import json
 import os
 import re
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -14,9 +16,11 @@ from afk.board.reading import read_only
 from afk.board.store import Board
 from afk.cli import dashboard
 from afk.cli.main import main
+from afk.cli.work import remember_checkout
 from afk.config.machine import Machine, parse_machine
 from afk.config.project import parse
 from afk.domain.lifecycle import State
+from afk.domain.tickets import Ticket
 from afk.engine import screens
 from afk.engine.around import Around, look_around
 from afk.engine.report import MARK
@@ -290,3 +294,68 @@ def test_the_owner_sees_what_a_yes_means_and_how_to_try_what_is_new(
     for part in ("The old prices go", "The table stays", "No, unless there is a copy"):
         assert part in decision
     assert "Your minutes in talks" in text(ask(port, "/results")[1])
+
+
+# ------------------------------------------------------------- transcripts and other projects
+
+
+def leave_run(places: Path, name: str, *events: object) -> None:
+    folder = places / "state" / "afk" / "loops" / "shop" / "runs" / name
+    folder.mkdir(parents=True)
+    lines = [json.dumps(e) for e in events]
+    (folder / "events.jsonl").write_text("\n".join([*lines, '{"type": "assist']))
+    about = {"agent": {"name": "bob"}, "begun": 1_798_000_000}
+    (folder / "agent.json").write_text(json.dumps(about))
+
+
+def test_a_ticket_leads_to_what_its_agents_did(places: Path, port: int) -> None:
+    parts = [
+        {"type": "text", "text": "I look at <b>it</b>."},
+        {"type": "tool_use", "name": "Bash", "input": {"command": "make test"}},
+    ]
+    result = {"type": "tool_result", "content": [{"type": "text", "text": "2 failed"}]}
+    leave_run(
+        places, "6-build-0123abcd",
+        {"type": "assistant", "message": {"content": parts}},
+        {"type": "user", "message": {"content": [result]}},
+    )  # fmt: skip
+    done = {"type": "command_execution", "command": "git log", "aggregated_output": "one commit"}
+    leave_run(places, "6-review-0123abcd", {"type": "item.completed", "item": done})
+    assert 'href="/run/6-build-0123abcd"' in ask(port, "/ticket/6")[1]
+    status, html, _ = ask(port, "/run/6-build-0123abcd")
+    assert status == 200
+    assert "<b>it</b>" not in html
+    for words in ("I look at", "Bash: make test", "2 failed", "Back to SHOP-6"):
+        assert words in text(html)
+    assert "one commit" in ask(port, "/run/6-review-0123abcd")[1]
+
+
+@pytest.mark.parametrize("name", ["6-build-ffffffff", "..", "..%2F..", "6", "6-build-0123abcd/x"])
+def test_only_runs_can_be_read(port: int, name: str) -> None:
+    assert ask(port, f"/run/{name}")[0] == 404
+
+
+def test_it_says_how_long_tickets_take(port: int) -> None:
+    assert "Half of them took no longer than" in text(ask(port, "/results")[1])
+
+
+def test_one_dashboard_shows_all_projects(places: Path) -> None:
+    other = places / "farm"
+    (other / ".git").mkdir(parents=True)
+    (other / ".afk").mkdir()
+    (other / ".afk" / "config.toml").write_text(busy.CONFIG.replace("SHOP", "FARM"))
+    with Board.open(places / "data" / "afk" / "farm" / "board.db") as board:
+        board.add(Ticket(0, "Feed the hens"), "me")
+    remember_checkout(places / "shop", "SHOP")
+    remember_checkout(other, "FARM")
+    remember_checkout(places / "shop", "GONE")  # its settings say another key
+    site = dashboard.site_of(argparse.Namespace(project=places / "shop"))
+    for port in serving(replace(site, projects=dashboard.known_projects)):
+        assert 'href="/project/FARM"' in ask(port, "/")[1]
+        status, _, heads = ask(port, "/project/FARM")
+        assert (status, heads["Location"]) == (303, "/")
+        chosen = ask(port, "/board", Cookie=heads["Set-Cookie"].split(";")[0])[1]
+        assert "Feed the hens" in chosen
+        assert 'href="/project/SHOP"' in chosen
+        assert "Feed the hens" not in ask(port, "/board")[1]
+        assert ask(port, "/project/GONE")[0] == 404

@@ -4,7 +4,7 @@ import hmac
 import re
 import socket
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -36,6 +36,7 @@ SAFE = {
 HERE = {"127.0.0.1", "::1"}
 HERE_NAMES = {"127.0.0.1", "localhost"}
 COOKIE = "afk"
+PROJECT = "project"  # the cookie with the key of the one that is shown
 YEAR = 365 * 86400
 LOOK = 1.0  # seconds between two looks at the board
 ALIVE = 15.0  # seconds after which a silent connection says that it is there
@@ -49,22 +50,31 @@ class Site:
     board: Path
     # For the home network: everybody but this machine needs it. Empty: only this machine.
     secret: str = ""
+    # All projects on this machine by their keys, this one too. Looked up anew, so none is missed.
+    projects: "Callable[[], Mapping[str, Site]]" = dict
 
-    def page(self, path: str, query: Mapping[str, str]) -> Html | None:
+    def page(
+        self, path: str, query: Mapping[str, str], projects: Sequence[str] = ()
+    ) -> Html | None:
         """None: there is no such page."""
-        found = re.fullmatch(r"/(decision|ticket)/(\d{1,9})", path)
+        found = re.fullmatch(r"/(decision|ticket|run)/([\w-]{1,80})", path)
+        if found and found[1] != "run" and not re.fullmatch(r"\d{1,9}", found[2], re.ASCII):
+            return None
         if not found and path not in {p for p, _ in pages.SCREENS}:
             return None
         with self.look() as (board, around):
             title, here, inside = (
-                _one(board, around, found[1], int(found[2]))
+                _one(board, around, found[1], found[2])
                 if found
                 else _screen(board, around, path, query)
             )
-            return pages.page(screens.head(board, around), here, title, *inside)
+            return pages.page(screens.head(board, around), here, title, *inside, projects=projects)
 
 
-def _one(board: Board, around: Around, kind: str, number: int) -> tuple[str, str, list[Part]]:
+def _one(board: Board, around: Around, kind: str, name: str) -> tuple[str, str, list[Part]]:
+    if kind == "run":
+        return f"Run {name}", "/board", pages.run(around, screens.run(around, name))
+    number = int(name)
     if kind == "decision":
         said = screens.decision(board, number)
         return f"Decision {number}", "/", pages.decision(around, said)
@@ -114,6 +124,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if asked.path == "/changes":
                 self._changes()
+            elif asked.path.startswith("/project/"):
+                self._switch(asked.path.removeprefix("/project/"))
             elif asked.path in FILES:
                 text = files("afk.web").joinpath(asked.path[1:]).read_text(encoding="utf-8")
                 self._answer(HTTPStatus.OK, text, FILES[asked.path])
@@ -139,16 +151,31 @@ class Handler(BaseHTTPRequestHandler):
         self._answer(HTTPStatus.FORBIDDEN, text)
         return False
 
-    def _cookie(self) -> str:
+    def _switch(self, key: str) -> None:
+        if key not in self.server.site.projects():
+            self._answer(HTTPStatus.NOT_FOUND, pages.problem("There is no such project", key))
+            return
+        self.send_response(HTTPStatus.SEE_OTHER)
+        kept = f"{PROJECT}={key}; Max-Age={YEAR}; Path=/; HttpOnly; SameSite=Lax"
+        self._heads({"Location": "/", "Set-Cookie": kept, "Content-Length": "0"})
+
+    def _site(self) -> tuple[Site, list[str]]:
+        """The project that was chosen, or the one that the dashboard was started for."""
+        first = self.server.site
+        known = first.projects()
+        return known.get(self._cookie(PROJECT), first), sorted(known)
+
+    def _cookie(self, name: str = COOKIE) -> str:
         try:
-            found = SimpleCookie(self.headers.get("Cookie", "")).get(COOKIE)
+            found = SimpleCookie(self.headers.get("Cookie", "")).get(name)
         except CookieError:
             return ""
         return found.value if found else ""
 
     def _page(self, path: str, query: Mapping[str, str]) -> None:
         try:
-            text = self.server.site.page(path, query)
+            site, known = self._site()
+            text = site.page(path, query, known)
         except screens.Missing as error:
             text = pages.problem("There is no such page", str(error))
             self._answer(HTTPStatus.NOT_FOUND, text)
@@ -178,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _changes(self) -> None:
         """Stays open and says each time that the board has changed."""
-        changes = Changes(self.server.site.board)
+        changes = Changes(self._site()[0].board)
         try:
             self.send_response(HTTPStatus.OK)
             self._heads({"Content-Type": "text/event-stream"})

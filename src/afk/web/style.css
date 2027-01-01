@@ -122,3 +122,4 @@ th, td { padding: 11px 16px 11px 0; border-bottom: 1px solid var(--line); text-a
 thead th { color: var(--quiet); font-size: 15px; font-weight: 500; }
 tbody th { font-weight: 600; }
 .number { text-align: right; white-space: nowrap; }
+pre { margin: 8px 0 0; white-space: pre-wrap; font-size: 14px; }

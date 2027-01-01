@@ -18,7 +18,7 @@ from afk.domain.tickets import Lane
 
 FILE = Path(".afk") / "config.toml"
 KNOWN: dict[str, set[str] | None] = {
-    "project": {"key", "repo", "base", "wiki"},
+    "project": {"key", "repo", "base", "wiki", "plans"},
     "policy": {
         "auto_merge",
         "architect_on_standard",
@@ -26,6 +26,8 @@ KNOWN: dict[str, set[str] | None] = {
         "deploys",
         "copy_tickets",
         "health_hours",
+        "plans_hours",
+        "pull_requests",
     },
     "paths": {"sensitive", "cannot_undo"},
     "checks": {"commands", "minutes"},
@@ -81,6 +83,10 @@ class Project:
     # What the owner tells everybody in a role, from `.afk/roles/ROLE.md`.
     notes: Mapping[Role, str] = field(default_factory=dict)
     health_hours: float = 3  # between two looks for signs of trouble; 0: never
+    # Pages with the owner's plans, in any git checkout on this machine, for the architect.
+    plans: tuple[Path, ...] = ()
+    plans_hours: float = 1  # between two looks for new plans; 0: never
+    pull_requests: bool = True  # without them only branches, their CI and the merge are on GitHub
     wiki: str = ""  # a folder in the repository with pages of background knowledge
     skills: Mapping[Role, tuple[str, ...]] = field(default_factory=dict)  # by name, per role
     listed_only: frozenset[str] = frozenset()  # skills an agent reads only when it needs them
@@ -190,7 +196,10 @@ def parse(doc: Mapping[str, object]) -> Project:
         _levels(_table(tables["import"], "levels")),
         agents,
         {Role(name): _pool(name, names, agents) for name, names in tables["roles"].items()},
-        health_hours=_hours(policy),
+        health_hours=_hours(policy, "health_hours", 3),
+        plans=_plans(project),
+        plans_hours=_hours(policy, "plans_hours", 1),
+        pull_requests=_flag(policy, "pull_requests", usual=True),
         wiki=_wiki(project),
         skills={
             Role(r): _skills(tables["skills"], r) for r in tables["skills"] if r != "listed_only"
@@ -226,8 +235,15 @@ def _qa(name: str, table: object) -> QaProfile:
     return QaProfile(name, command, task, minutes)
 
 
-def _flag(policy: Mapping[str, object], name: str) -> bool:
-    if not isinstance(value := policy.get(name, False), bool):
+def _plans(project: Mapping[str, object]) -> tuple[Path, ...]:
+    found = tuple(Path(p).expanduser() for p in _texts(project, "project", "plans"))
+    if wrong := [str(p) for p in found if not p.is_absolute()]:
+        raise ConfigError(f"project.plans: write {wrong[0]} with its whole path, like ~/notes/shop")
+    return found
+
+
+def _flag(policy: Mapping[str, object], name: str, *, usual: bool = False) -> bool:
+    if not isinstance(value := policy.get(name, usual), bool):
         raise ConfigError(f"policy.{name} must be true or false")
     return value
 
@@ -240,10 +256,10 @@ def _wiki(project: Mapping[str, object]) -> str:
     return value
 
 
-def _hours(policy: Mapping[str, object]) -> float:
-    value = policy.get("health_hours", 3)
+def _hours(policy: Mapping[str, object], name: str, usual: float) -> float:
+    value = policy.get(name, usual)
     if not isinstance(value, int | float) or isinstance(value, bool) or value < 0:
-        raise ConfigError("policy.health_hours must be a number, 0 for never")
+        raise ConfigError(f"policy.{name} must be a number, 0 for never")
     return value
 
 
