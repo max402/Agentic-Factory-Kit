@@ -312,6 +312,7 @@ def test_a_ticket_leads_to_what_its_agents_did(places: Path, port: int) -> None:
     parts = [
         {"type": "text", "text": "I look at <b>it</b>."},
         {"type": "tool_use", "name": "Bash", "input": {"command": "make test"}},
+        {"type": "tool_use", "name": "Read", "input": {"file_path": "a/b.py", "limit": 9}},
     ]
     result = {"type": "tool_result", "content": [{"type": "text", "text": "2 failed"}]}
     leave_run(
@@ -325,7 +326,7 @@ def test_a_ticket_leads_to_what_its_agents_did(places: Path, port: int) -> None:
     status, html, _ = ask(port, "/run/6-build-0123abcd")
     assert status == 200
     assert "<b>it</b>" not in html
-    for words in ("I look at", "Bash: make test", "2 failed", "Back to SHOP-6"):
+    for words in ("I look at", "Bash: make test", "Read: a/b.py", "2 failed", "Back to SHOP-6"):
         assert words in text(html)
     assert "one commit" in ask(port, "/run/6-review-0123abcd")[1]
 

@@ -99,8 +99,11 @@ def _part(part: Mapping[str, Any]) -> Iterator[Said]:
         yield from _one("says", part.get("text"))
     elif part.get("type") == "tool_use":
         given = part.get("input")
-        told = given.get("command") if isinstance(given, dict) else None
-        yield from _one("does", f"{part.get('name')}: {told or json.dumps(given, indent=1)}")
+        given = given if isinstance(given, dict) else {}
+        first = given.get("command") or given.get("file_path") or given.get("pattern") or ""
+        rest = {k: v for k, v in given.items() if v != first}
+        more = "\n" + json.dumps(rest, indent=1, ensure_ascii=False) if rest else ""
+        yield from _one("does", f"{part.get('name')}: {first}{more}")
     elif part.get("type") == "tool_result":
         inside = part.get("content")
         if isinstance(inside, list):

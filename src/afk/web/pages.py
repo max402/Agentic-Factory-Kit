@@ -648,7 +648,7 @@ def run(around: Around, t: Transcript) -> list[Part]:
             el("div", heads[s.what], class_="quiet"),
             el("div", s.text, class_="text")
             if s.what == "says"
-            else el("details", el("summary", _first_line(s.text)), el("pre", s.text)),
+            else el("div", el("details", el("summary", _first_line(s.text)), el("pre", s.text))),
         )
         for s in t.said
     ]
