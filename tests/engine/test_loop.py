@@ -8,7 +8,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
@@ -621,3 +621,49 @@ def test_a_ticket_names_the_test_of_each_criterion() -> None:
     text = prompts.ticket_text(Ticket(1, "t", criteria=(proven, shown)), "SHOP-1")
     assert "- AC1: adds [test: test_adds]" in text
     assert "- AC2: says so\n" in text + "\n"
+
+
+def test_the_work_of_a_run_that_broke_a_rule_is_not_taken(board: Board, tmp_path: Path) -> None:
+    board.add(ticket(1), "me")
+    outside = Outside(luck_of(0))
+    first, prompts_seen = outside.start, list[str]()
+
+    def start(task: Task, picked: Callable[[], None] = lambda: None) -> Done:
+        done = first(task, picked)
+        if task.role in {Role.DEV, Role.SENIOR_DEV}:
+            prompts_seen.append(task.prompt)
+            if len(prompts_seen) == 1:
+                done = replace(done, logs=tmp_path / "bad")
+                done.logs.mkdir()
+                used = {"type": "tool_use", "name": "Bash", "input": {"command": "sudo make"}}
+                event = {"type": "assistant", "message": {"content": [used]}}
+                (done.logs / "events.jsonl").write_text(json.dumps(event), encoding="utf-8")
+        return done
+
+    outside.start = start  # type: ignore[method-assign]
+    # Nothing new on the base branch, so no commit is there before the first run.
+    outside.bring_up_to_date = lambda *_, **__: ""  # type: ignore[method-assign]
+    run(board, outside, tmp_path)
+    assert board.ticket(1).state is State.DONE
+    (why,) = [e.why for e in board.events(1) if e.what == "failed"]
+    assert "asks for more rights: sudo make" in why
+    assert "asks for more rights" in prompts_seen[1]
+
+
+def test_what_a_writer_did_not_get_reaches_the_review(board: Board, tmp_path: Path) -> None:
+    board.add(ticket(1), "me")
+    outside, seen = Outside(luck_of(0)), list[str]()
+    usual = outside.start
+
+    def start(task: Task, picked: Callable[[], None] = lambda: None) -> Done:
+        done = usual(task, picked)
+        if task.role is Role.REVIEWER:
+            seen.append(task.prompt)
+            return done
+        said = {"can_be_undone": "yes", "refused": ["the licence key is missing"]}
+        return replace(done, reply=replace(done.reply, text=json.dumps(said)))
+
+    outside.start = start  # type: ignore[method-assign]
+    run(board, outside, tmp_path)
+    assert "the licence key is missing" in seen[0]
+    assert [e.why for e in board.events(1) if e.what == "lacks"] == ["the licence key is missing"]

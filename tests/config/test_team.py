@@ -94,9 +94,7 @@ def test_a_provider_without_an_entry_is_the_tool_of_that_name(tmp_path: Path) ->
     [
         ("heavy_jobs = 0", "heavy_jobs"),
         ("heavy = 1", "unknown settings: heavy"),
-        ("accepted_gaps = 'files'", "accepted_gaps"),
-        ("closed = [1]", "closed must be a list"),
-        ("internet = 1", "internet must be true or false"),
+        ("sandbox = true", "unknown settings: sandbox"),
         ("[providers.a]\nslot = 1", "unknown settings: providers.a.slot"),
         ("[providers.a]\nslots = true", "providers.a.slots has the wrong type"),
         ("[providers.a]\nslots = -1", "slots"),
@@ -112,11 +110,6 @@ def test_a_wrong_machine_setting_is_named(tmp_path: Path, text: str, says: str) 
     path.write_text(text, encoding="utf-8")
     with pytest.raises(ConfigError, match=says):
         load_machine(path)
-
-
-def test_key_files_are_private_places() -> None:
-    text = 'closed = ["~/notes"]\n[providers.attic]\nkey_file = "~/keys/attic"'
-    assert parse_machine(tomllib.loads(text)).private() == ("~/notes", "~/keys/attic")
 
 
 def test_a_key_that_others_can_read_is_refused(tmp_path: Path) -> None:

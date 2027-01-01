@@ -55,16 +55,18 @@ def test_it_signs_in_for_one_repository_and_again_when_the_token_is_old(key: Pat
     assert asked[-1][3] == "Bearer token6"
 
 
-def test_the_two_apps_are_read_and_their_keys_are_closed_to_agents() -> None:
+def test_one_app_is_enough_and_two_must_differ() -> None:
     apps = {
         "writer": {"app": "1", "key_file": "/k/a"},
         "reviewer": {"app": "2", "key_file": "/k/b"},
     }
-    assert parse_machine({"github": apps}).private() == ("/k/a", "/k/b")
+    both = parse_machine({"github": apps})
+    assert (both.writer, both.reviewer) == (GithubApp("1", "/k/a"), GithubApp("2", "/k/b"))
+    assert parse_machine({"github": {"writer": apps["writer"]}}).reviewer is None
     with pytest.raises(ConfigError, match="two apps"):
         parse_machine({"github": apps | {"reviewer": apps["writer"]}})
-    with pytest.raises(ConfigError, match="needs writer and reviewer"):
-        parse_machine({"github": {"writer": apps["writer"]}})
+    with pytest.raises(ConfigError, match="needs writer"):
+        parse_machine({"github": {"reviewer": apps["reviewer"]}})
 
 
 def test_doctor_names_what_an_app_may_not_do(key: Path) -> None:

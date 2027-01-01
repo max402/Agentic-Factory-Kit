@@ -759,6 +759,7 @@ def _event(e: Entry) -> str:
         "found": "Found",
         "wasted": "A run came to nothing",
         "failed": "Something failed",
+        "lacks": "Something was missing or refused",
         "away": "Something could not be reached",
         "merged": "Merged",
         "proven": "Proven after the merge",

@@ -11,7 +11,6 @@ from typing import Any
 
 from afk.config.machine import Provider
 from afk.domain.staffing import Window
-from afk.providers.box import SECURITY, Box, Gap, probe, probe_command
 from afk.providers.tool import Event, Job, Outcome, Reply, ToolError
 from afk.providers.tool import program as find_program
 
@@ -27,10 +26,14 @@ class Codex:
     program = "codex"
     efforts: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max", "ultra")
     own_settings: tuple[str, ...] = ("CODEX_HOME",)
-    can_write = True
     takes_system = False
 
-    def command(self, job: Job, box: Box, program: str) -> list[str]:
+    def command(
+        self,
+        job: Job,
+        own: Path,  # noqa: ARG002
+        program: str,
+    ) -> list[str]:
         command = [program, "exec", "--json", "--ephemeral"]
         command += ["--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"]
         # Memories, plugins and skills are for interactive sessions and cost tokens in every call.
@@ -39,18 +42,10 @@ class Codex:
         # afk puts the project's AGENTS.md of the base branch into the prompt. It would read the
         # checkout's own copy, which the change under review may have rewritten.
         command += ["-c", "project_doc_max_bytes=0"]
-        if box.free:
-            command += ["--dangerously-bypass-approvals-and-sandbox"]
-        else:
-            command += [*_profile(box), "-c", 'approval_policy="never"']
-        command += ["-m", job.model]
+        command += ["--dangerously-bypass-approvals-and-sandbox", "-m", job.model]
         if job.effort:
             command += ["-c", f"model_reasoning_effort={json.dumps(job.effort)}"]
         return [*command, "-C", str(job.folder), "-"]
-
-    def gaps(self, box: Box, program: str, env: Mapping[str, str]) -> dict[Gap, list[str]]:
-        inside = [program, "sandbox", *_profile(box), "--", *probe_command(box, commands=True)]
-        return probe(inside, box, env)
 
     def access(
         self,
@@ -129,22 +124,6 @@ class Codex:
                 raise ToolError(f"{self.program} app-server: {error}") from None
             finally:
                 process.kill()
-
-
-def _profile(box: Box) -> list[str]:
-    """Its own sandbox, which cannot be put into another one. Closed places stay closed."""
-    places = {str(p): "write" for p in box.writable()}  # the caches of build tools too
-    places |= {str(p): "deny" for p in (*box.closed(), Path(SECURITY))}
-    places |= {str(p): "read" for p in box.git()}
-    table = ", ".join(f"{json.dumps(p)} = {json.dumps(how)}" for p, how in places.items())
-    base = ":workspace" if box.writes else ":read-only"
-    settings = [
-        'default_permissions="afk"',
-        f"permissions.afk.extends={json.dumps(base)}",
-        f"permissions.afk.filesystem={{{table}}}",
-        *(["permissions.afk.network.enabled=true"] if box.internet else []),
-    ]
-    return [part for setting in settings for part in ("-c", setting)]
 
 
 def _send(process: subprocess.Popen[bytes], message: Mapping[str, object]) -> None:

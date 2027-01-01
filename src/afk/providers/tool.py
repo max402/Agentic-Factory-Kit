@@ -1,8 +1,8 @@
 """What every coding tool has in common, and how one is started.
 
 An agent never gets the owner's GitHub sign-in: it starts with a small environment of its own, git
-has no credentials and `gh` has an empty folder. If the machine wants it, a box also keeps the files
-with keys closed. Pushing, committing and commenting are left to afk.
+has no credentials and `gh` has an empty folder. Apart from that it may do all that its user
+may: the machine is the limit. Pushing, committing and commenting are left to afk.
 """
 
 import json
@@ -20,9 +20,9 @@ from typing import Any, Protocol
 
 from afk.config.machine import Provider
 from afk.domain.staffing import Window
+from afk.machine.fence import REFUSED, git_data, put_up
 from afk.machine.keeper import kept
 from afk.machine.processes import ENDED, LeftOver, end_group, end_left_over, ended_with, remember
-from afk.providers.box import Box, Gap, own_folder
 
 KEEP = ("HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL")
 # A service started at login has a short PATH.
@@ -59,9 +59,6 @@ class Job:
     logs: Path  # an own folder for this run
     effort: str = ""
     writes: bool = False
-    private: tuple[str, ...] = ()  # places closed to it besides the usual ones
-    internet: bool = False  # its commands may reach any host
-    free: bool = False  # it may do all that the user may, without a box
     total: float = 2 * 3600  # seconds
     silent: float = 35 * 60  # without any output; a local model may think for half an hour
     # After so many summaries of its conversation it is stopped: it has lost too much by then, and
@@ -110,14 +107,10 @@ class Tool(Protocol):
     program: str
     efforts: tuple[str, ...]
     own_settings: tuple[str, ...]  # variables that say where it keeps its sign-in
-    can_write: bool  # its box holds, so roles that write code may use it in there
     takes_system: bool  # it puts `Job.system` into the system prompt itself
 
-    def command(self, job: Job, box: Box, program: str) -> list[str]:
-        """Starts it in its box and without questions. The prompt comes on standard input."""
-
-    def gaps(self, box: Box, program: str, env: Mapping[str, str]) -> dict[Gap, list[str]]:
-        """What gets out of the same box. Found out without a model."""
+    def command(self, job: Job, own: Path, program: str) -> list[str]:
+        """Starts it without questions. The prompt comes on standard input. `own`: its folder."""
 
     def access(self, provider: Provider, context: int, own: Path | None) -> dict[str, str]:
         """The variables that lead to the provider. `context`: the server's window, 0: unknown."""
@@ -239,30 +232,25 @@ def served(provider: Provider) -> dict[str, Served]:
 # ------------------------------------------------------------------------------ one run
 
 
-def box_of(provider: Provider, job: Job, env: Mapping[str, str]) -> Box:
-    return Box(
-        home=Path(env.get("HOME") or Path.home()),
-        folder=job.folder.resolve(),
-        own=own_folder(job.logs),
-        writes=job.writes,
-        private=job.private,
-        server=provider.url,
-        keychain=not provider.url and not provider.key_file,
-        temporary=Path(env["TMPDIR"]) if env.get("TMPDIR") else None,
-        internet=job.internet,
-        free=job.free,
-    )
+def _fence(job: Job) -> dict[str, str]:
+    """Settings for git, beside the one that takes the sign-in away."""
+    data = git_data(job.folder)
+    if not data:
+        return {}
+    hooks = put_up(job.logs.resolve() / "hooks", data, job.logs.resolve() / REFUSED)
+    out = {"GIT_CONFIG_COUNT": str(1 + len(hooks))}
+    for i, (key, value) in enumerate(hooks.items(), 1):
+        out |= {f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": value}
+    return out
 
 
-def gaps(
-    tool: Tool, provider: Provider, job: Job, parent: Mapping[str, str]
-) -> dict[Gap, list[str]]:
-    """What an agent could get at. Tries it in the agent's own box, without a model."""
-    if job.free:
-        return {}  # there is nothing to get out of
-    box = box_of(provider, job, parent)
-    env = environment(tool, provider, parent, box.own)
-    return tool.gaps(box, program(tool, env), env)
+def own_folder(logs: Path) -> Path:
+    """For the settings and temporary files of one run."""
+    own = logs / "own"
+    for name in ("tmp", "settings", "no-login"):
+        (own / name).mkdir(parents=True, exist_ok=True)
+    own.chmod(0o700)
+    return own
 
 
 def run(
@@ -279,10 +267,10 @@ def run(
     because some accounts would go on for money. `slot`: an open file that the agent's keeper holds.
     """
     job.logs.mkdir(parents=True, exist_ok=True)
-    box = box_of(provider, job, parent)
+    own = own_folder(job.logs)
     try:
-        env = environment(tool, provider, parent, box.own)
-        command = tool.command(job, box, program(tool, env))
+        env = environment(tool, provider, parent, own) | _fence(job)
+        command = tool.command(job, own, program(tool, env))
     except ToolError as error:
         return Reply(Outcome.UNAVAILABLE, error=str(error))
     words = job.prompt

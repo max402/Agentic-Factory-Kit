@@ -1,9 +1,4 @@
-"""xAI's Grok Build.
-
-It works in a background service, which a box around the program does not reach, and its own
-sandbox did not stop a write on macOS. So where agents need a box it gets only tools that read, and
-no shell.
-"""
+"""xAI's Grok Build."""
 
 import re
 from collections.abc import Mapping, Sequence
@@ -12,12 +7,10 @@ from pathlib import Path
 
 from afk.config.machine import Provider
 from afk.domain.staffing import Window
-from afk.providers.box import Box, Gap
 from afk.providers.tool import Event, Job, Outcome, Reply, ToolError, ask, document
 from afk.providers.tool import program as find_program
 
-READ = "Read,Grep,Glob"
-AFKS = ("git push", "git worktree", "git config")  # what afk does itself
+WRITE, LOOK = "Read,Edit,Write,Grep,Glob,Bash", "Read,Grep,Glob,Bash"
 # What the owner set up for interactive sessions costs tokens in every call, so their skills, MCP
 # servers and hooks of other tools are left out. Memory is turned off in the command.
 _LEAN = {
@@ -39,31 +32,25 @@ class Grok:
     program = "grok"
     efforts: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
     own_settings: tuple[str, ...] = ("GROK_HOME",)
-    can_write = False
     takes_system = False
 
-    def command(self, job: Job, box: Box, program: str) -> list[str]:
+    def command(
+        self,
+        job: Job,
+        own: Path,  # noqa: ARG002
+        program: str,
+    ) -> list[str]:
         command = [program, "-p", "--output-format", "stream-json", "--no-auto-update"]
         command += ["-m", job.model, "--no-memory", "--disable-web-search", "--deny", "MCPTool"]
+        command += ["--deny", "Bash(git config:*)", "--deny", "Bash(git worktree:*)"]
         if job.effort:
             command += ["--effort", job.effort]
-        if box.free:
-            # A reading role gets a shell too, but nothing to edit files with.
-            how = [] if job.writes else ["--tools", f"{READ},Bash"]
-            how += [part for c in AFKS for part in ("--deny", f"Bash({c}:*)")]
-            command += ["--always-approve", "--no-subagents", *how]
-            return [*command, "--cwd", str(job.folder)]
-        command += ["--permission-mode", "plan", "--tools", READ]
-        command += [part for p in box.closed() for part in ("--deny", f"Read({p}/**)")]
+        # A reading role gets a shell too, but nothing to edit files with. Nobody gets the owner's
+        # connectors: MCP tools are denied above, and the two tools that look for them are gone.
+        command += ["--tools", WRITE if job.writes else LOOK]
+        command += ["--disallowed-tools", "search_tool,use_tool"]
+        command += ["--always-approve", "--no-subagents"]
         return [*command, "--cwd", str(job.folder)]
-
-    def gaps(
-        self,
-        box: Box,  # noqa: ARG002
-        program: str,  # noqa: ARG002
-        env: Mapping[str, str],  # noqa: ARG002
-    ) -> dict[Gap, list[str]]:
-        return {Gap.FILES: ["this tool cannot show that it keeps them closed"]}
 
     def access(
         self,

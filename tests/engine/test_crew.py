@@ -18,9 +18,7 @@ from afk.engine import crew as crews
 from afk.engine.crew import Crew, Nobody, Task
 from afk.machine.processes import end_left_over, ended_with, goes_on
 from afk.machine.slots import slot
-from afk.providers import box as boxes
 from afk.providers import tool as tools
-from afk.providers.box import Gap, got_through
 from afk.providers.tool import Outcome, Reply
 from tests.fakes import install
 
@@ -68,8 +66,7 @@ class World:
     def crew(self, roles: dict[Role, tuple[Candidate, ...]], **machine: object) -> Crew:
         agents = {c.name: c for pool in roles.values() for c in pool}
         project = Project("SHOP", agents=agents, roles=roles)
-        settings = {"sandbox": True, "accepted_gaps": frozenset(Gap)} | machine
-        return Crew(project, Machine(**settings), self.env, lambda: self.now)  # type: ignore[arg-type]
+        return Crew(project, Machine(**machine), self.env, lambda: self.now)  # type: ignore[arg-type]
 
     def task(self, role: Role = Role.DEV, level: int = 1, *authors: Candidate) -> Task:
         return Task(role, "Hi", self.work, level, authors)
@@ -78,7 +75,6 @@ class World:
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(tools, "PLACES", ())
-    monkeypatch.setattr(boxes, "HOSTS", ())
     return World(tmp_path)
 
 
@@ -186,32 +182,6 @@ def test_slots_limit_an_own_server_and_not_a_plan(world: World) -> None:
     assert crew.start(world.task()).agent == A
 
 
-def test_an_open_box_stops_the_start(world: World) -> None:
-    (Path(world.env["HOME"]) / ".codex").mkdir()  # the fake tool has no sandbox of its own
-    crew = world.crew({Role.DEV: (B,), Role.ANALYST: (C,)}, accepted_gaps=frozenset())
-    with pytest.raises(Nobody, match="b: its box is not closed, see afk doctor: files, write"):
-        crew.start(world.task())
-    with pytest.raises(Nobody, match="c: its box is not closed, see afk doctor: files"):
-        crew.start(world.task(Role.ANALYST))
-    assert "b as dev: files is open: " in crew.open_boxes(world.work)[0]
-
-
-def test_a_box_that_could_not_be_tried_says_why(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(crews, "gaps", lambda *_: got_through(""))
-    crew = world.crew({Role.DEV: (B,)}, accepted_gaps=frozenset())
-    with pytest.raises(Nobody, match="b: its box could not be tried: the probe did not run"):
-        crew.start(world.task())
-
-
-def test_a_tool_that_cannot_be_held_never_writes(world: World) -> None:
-    crew = world.crew({Role.DEV: (C,)})
-    with pytest.raises(Nobody):
-        crew.start(world.task())
-    assert "c: grok may not write code, so it cannot be a dev" in crew.problems()
-
-
 def test_who_reviews_whom(world: World) -> None:
     crew = world.crew({Role.REVIEWER: (A, C)})
     small = Candidate("small", "s", 1)
@@ -236,14 +206,12 @@ def test_problems_are_found_without_a_run(world: World) -> None:
     lost = Candidate("lost", "big", 2, "", "attic")
     crew = world.crew(
         {Role.DEV: (odd, A), Role.QA: (wrong, lost), Role.REVIEWER: (odd, B)},
-        accepted_gaps=frozenset({"fils"}),
     )
     found = "\n".join(crew.problems())
     for part in (
         "attic: attic: unknown tool attic",
         "wrong: grok does not offer small; it has big",
         "odd: claude knows no effort huge",
-        "accepted_gaps: there is no fils",
         "no agent has the role senior_dev: a ticket that gets stuck gets no second try",
         "nobody is independent of a",
     ):
@@ -258,8 +226,8 @@ from afk.config.project import Project
 from afk.domain.lifecycle import Role
 from afk.domain.staffing import Candidate
 from afk.engine.crew import Crew, Task
-from afk.providers import box, tool
-tool.PLACES = box.HOSTS = ()
+from afk.providers import tool
+tool.PLACES = ()
 env, work, logs = json.loads(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 a = Candidate("a", "big", 3, "low", "claude")
 roles = {Role.DEV: (a,)}
@@ -480,12 +448,6 @@ def test_who_only_reads_gets_no_copy_of_the_task(world: World) -> None:
     assert not (logs / "own" / "system.md").exists()
 
 
-def test_without_a_sandbox_every_agent_may_write_and_nothing_is_tried(world: World) -> None:
-    crew = world.crew({Role.SENIOR_DEV: (C,)}, sandbox=False, accepted_gaps=frozenset())
-    assert crew.open_boxes(world.work) == []
-    assert not [p for p in crew.problems() if "may not write" in p]
-    done = crew.start(world.task(Role.SENIOR_DEV))
+def test_every_tool_may_write(world: World) -> None:
+    done = world.crew({Role.SENIOR_DEV: (C,)}).start(world.task(Role.SENIOR_DEV))
     assert (done.agent, done.reply.outcome) == (C, Outcome.OK)
-    boxed = world.crew({Role.SENIOR_DEV: (C,)}, accepted_gaps=frozenset())
-    with pytest.raises(Nobody):
-        boxed.start(world.task(Role.SENIOR_DEV))

@@ -57,7 +57,7 @@ def _room(offer: Offer) -> str:
 def doctor(args: argparse.Namespace) -> int:
     team = crew(args)
     folder = main_checkout(args.project)
-    problems = team.problems() + team.instruction_problems(folder) + team.open_boxes(folder)
+    problems = team.problems() + team.instruction_problems(folder)
     problems += _way_to_github(team)
     if args.json:
         print(json.dumps(problems, indent=2))
@@ -70,15 +70,20 @@ def _way_to_github(team: Crew) -> list[str]:
     project, machine = team.project, team.machine
     if not project.repo:
         return []
-    if not (machine.writer and machine.reviewer):
-        return [f"no pull requests: the two GitHub apps are missing in {machine_file()}"]
+    if not machine.writer:
+        return [f"nothing is pushed: the GitHub app is missing in {machine_file()}"]
+    if project.pull_requests and not machine.reviewer:
+        return [f"no pull requests: the GitHub app that approves is missing in {machine_file()}"]
     writer = WRITER | ({"issues": "write"} if project.copy_tickets else {})
+    if not project.pull_requests:
+        del writer["pull_requests"]
     return [
         f"the GitHub {who} {problem}"
         for who, app, needs in (
             ("writer", machine.writer, writer),
-            ("reviewer", machine.reviewer, REVIEWER),
+            ("reviewer", machine.reviewer if project.pull_requests else None, REVIEWER),
         )
+        if app
         for problem in app_problems(app, project.repo, needs, request)
     ]
 

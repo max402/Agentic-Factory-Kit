@@ -12,9 +12,7 @@ from afk.config.machine import load_machine
 from afk.config.project import load, parse
 from afk.domain.lifecycle import Role
 from afk.forge.github import repo_of
-from afk.providers import box as boxes
 from afk.providers import tool as tools
-from afk.providers.box import Gap
 from tests.fakes import install, model_server
 
 Run = Callable[..., tuple[int, str]]
@@ -43,7 +41,6 @@ level = 3
 @pytest.fixture
 def shop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(tools, "PLACES", ())
-    monkeypatch.setattr(boxes, "HOSTS", ())
     root = tmp_path / "shop"
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     page = json.dumps({"result": "Current week: 40% used"})
@@ -70,12 +67,9 @@ def afk(shop: Path, capsys: pytest.CaptureFixture[str]) -> Run:
     return run
 
 
-def configure(shop: Path, gaps: tuple[str, ...] = tuple(Gap)) -> None:
+def configure(shop: Path) -> None:
     (shop / ".afk").mkdir(exist_ok=True)
     (shop / ".afk/config.toml").write_text(CONFIG, encoding="utf-8")
-    machine = shop.parent / "config/afk/machine.toml"
-    machine.parent.mkdir(parents=True, exist_ok=True)
-    machine.write_text(f"accepted_gaps = {json.dumps(gaps)}\n", encoding="utf-8")
 
 
 def test_the_team_and_its_room(shop: Path, afk: Run) -> None:
@@ -172,8 +166,12 @@ def test_the_repository_is_read_from_the_checkout(shop: Path, remote: str, repo:
     assert repo_of(shop) == repo
 
 
-def test_doctor_asks_for_the_two_apps(shop: Path, afk: Run) -> None:
+def test_doctor_asks_for_the_apps(shop: Path, afk: Run) -> None:
     configure(shop)
     file = shop / ".afk/config.toml"
     file.write_text(CONFIG.replace('"SHOP"', '"SHOP"\nrepo = "a/shop"'), encoding="utf-8")
-    assert "the two GitHub apps are missing in " in afk("doctor")[1]
+    assert "the GitHub app is missing in " in afk("doctor")[1]
+    machine = shop.parent / "config/afk/machine.toml"
+    machine.parent.mkdir(parents=True, exist_ok=True)
+    machine.write_text('[github]\nwriter = { app = "1", key_file = "/k" }\n', encoding="utf-8")
+    assert "the GitHub app that approves is missing in " in afk("doctor")[1]

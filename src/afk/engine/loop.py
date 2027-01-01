@@ -23,6 +23,7 @@ from afk.board.history import event_from_data
 from afk.board.store import HISTORY, Board, Decision, Entry, OpenStep, why_not_ready
 from afk.config.project import Project, QaProfile
 from afk.domain.base import BaseCi
+from afk.domain.conduct import breaches, weaker
 from afk.domain.history import (
     AfkDecided,
     ArchitectReviewed,
@@ -83,7 +84,9 @@ from afk.engine.health import Health, Improve, lessons_for, propose
 from afk.engine.improve import LOOK, Improvement
 from afk.engine.plans import OF_A_SPLIT, SLICED, Plans
 from afk.engine.report import SPLIT, UNPROVEN
+from afk.engine.transcript import commands
 from afk.engine.wiki import pages_for
+from afk.machine.fence import refused
 from afk.machine.processes import AGENT, end_left_over, goes_on
 from afk.providers.tool import Outcome, Reply
 from afk.workspace.git import Workspace
@@ -91,6 +94,7 @@ from afk.workspace.git import Workspace
 WHO = "afk"
 CHECKED = "checked"  # board events that are no part of the history
 REFRESHED = "refreshed"  # got the repaired base branch, once for each commit
+LACKS = "lacks"  # what an agent needed and did not get
 WITHDRAWN = "withdrawn"  # its pull request is closed
 UNPROVABLE = "unprovable"  # a ticket that needs more than proofs to be ready
 SHOWN = 3000  # characters of what QA saw
@@ -846,6 +850,8 @@ class Loop:
             raise Nobody(reply.error or "the plan is used up")
         if reply.outcome is not Outcome.OK:
             raise NothingCame(f"{done.agent.name}: {reply.error or reply.outcome}")
+        if broken := breaches(commands(done.logs), refused=bool(refused(done.logs))):
+            raise NothingCame(f"{done.agent.name}: {prompts.went_around(map(str, broken))}")
         return done
 
     def _next_turn(self) -> Turn:
@@ -862,6 +868,9 @@ class Loop:
         if undo:
             said["undo"] = undo.value
         self.board.note(number, done.agent.name, RAN, "", detail | said | more)
+        if lacks := _texts(said.get("refused")):
+            self.board.note(number, done.agent.name, LACKS, "\n".join(lacks))
+            self.say(f"{self.name(number)}: {done.agent.name} did not get: {'; '.join(lacks)}")
 
     def _background(self, ticket: Ticket) -> str:
         """What is not in the ticket: pages of the wiki and the lessons of others."""
@@ -916,6 +925,7 @@ class Loop:
         events = self.board.events(n)
         words = self._words(events, "")
         findings, output = _to_settle(events), _failed_output(events, s.record.commit)
+        wrong_before = events[-1].why if events[-1].what == "failed" else ""
         turn = self._next_turn()
         more, mine = self._tasks_of(ticket, step, s)
 
@@ -940,6 +950,7 @@ class Loop:
                     prompt = prompts.repair(
                         text, step.reason, findings, output, conflict=s.record.conflict
                     )
+                prompt += prompts.unusable(wrong_before)
             except BaseException:
                 turn[1].set()
                 raise
@@ -1317,6 +1328,7 @@ class Loop:
                     )
                 else:
                     prompt = prompts.review(text, change.text, checks, listed)
+                prompt += prompts.noticed(weaker(change.text), _lacks(events))
                 prompt += prompts.unusable(wrong_before)
             except BaseException:
                 turn[1].set()
@@ -1874,6 +1886,17 @@ def _findings(events: Sequence[Entry]) -> dict[str, str]:
         if isinstance(found := e.detail.get("findings"), dict):
             out |= found
     return out
+
+
+def _lacks(events: Sequence[Entry]) -> list[str]:
+    """What the writers since the last review say they did not get."""
+    found: list[str] = []
+    for e in events:
+        if e.what == RAN and e.detail.get("role") == Role.REVIEWER.value:
+            found = []
+        elif e.what == LACKS:
+            found += e.why.splitlines()
+    return list(dict.fromkeys(found))
 
 
 def _to_settle(events: Sequence[Entry]) -> list[str]:

@@ -14,7 +14,7 @@ from pathlib import Path
 
 
 def main(done: str, seconds: str, *command: str) -> None:
-    # Everything but the three usual files is closed for the agent, the slot too.
+    # Everything but the three usual files stays closed to the agent, the slot too.
     try:
         with subprocess.Popen(command) as process:
             try:

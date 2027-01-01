@@ -59,6 +59,7 @@ class Choice:
 
 
 MOST_WORDS = 400  # characters of one sentence for the owner
+MOST_REFUSED = 8  # things that an agent did not get
 
 
 def last_object(text: str) -> dict[str, Any]:
@@ -317,6 +318,9 @@ def for_the_owner(text: str) -> dict[str, object]:
     out: dict[str, object] = {}
     if isinstance(tried := data.get("try_it"), str) and tried.strip():
         out["try_it"] = tried.strip()[:MOST_WORDS]
+    if isinstance(refused := data.get("refused"), list):
+        said_no = [str(r).strip()[:MOST_WORDS] for r in refused if str(r).strip()]
+        out |= {"refused": said_no[:MOST_REFUSED]} if said_no else {}
     waits = data.get("waits")
     if isinstance(waits, dict) and _undo(data) is not Undo.YES:
         names = ("lost", "if_yes", "if_no", "advice")

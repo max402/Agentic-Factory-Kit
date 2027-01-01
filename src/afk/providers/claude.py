@@ -1,8 +1,6 @@
 """Claude Code, for Anthropic's models and for model servers that speak the same protocol."""
 
-import json
 import re
-import shlex
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -12,21 +10,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from afk.config.machine import Provider
 from afk.domain.staffing import Window
-from afk.providers.box import Box, Gap, got_through, probe, probe_command
 from afk.providers.prices import price_of
-from afk.providers.rehearsal import rehearse
 from afk.providers.tool import Event, Job, Outcome, Reply, Request, ToolError, ask, document
 from afk.providers.tool import program as find_program
 
 READ = "Read,Grep,Glob"
 WRITE = "Read,Edit,Write,Grep,Glob,Bash"
 LOOK = f"{READ},Bash"
-DENY = ",".join(
-    f"Bash({c}:*)"
-    for c in ("git push", "git worktree", "git config", "git credential", "gh", "security", "ssh")
-)
-# Without a box only what belongs to afk itself stays with afk.
-AFKS = ",".join(f"Bash({c}:*)" for c in ("git push", "git worktree", "git config"))
+# afk does this itself. Commits, branches and pushes are refused by `afk.machine.fence`.
+AFKS = "Bash(git config:*),Bash(git worktree:*)"
 _WINDOW = re.compile(
     r"^Current (session|week)(?: \(([^)]*)\))?: *([\d.]+)% used(?:.*?resets (.+))?$", re.MULTILINE
 )
@@ -40,39 +32,17 @@ _AWAY = re.compile(
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
-def _own_box(box: Box) -> dict[str, object]:
-    files = {
-        "allowWrite": [str(p) for p in (box.own.resolve(), *box.writable())],
-        "denyWrite": [str(p) for p in box.git()],
-        "denyRead": [str(p) for p in box.closed()],
-        "allowRead": [str(box.own.resolve())],
-    }
-    sandbox = {
-        "enabled": True,
-        "failIfUnavailable": True,
-        "allowUnsandboxedCommands": False,
-        "autoAllowBashIfSandboxed": True,
-        "network": {"allowedDomains": ["*"] if box.internet else [], "allowLocalBinding": True},
-        "filesystem": files,
-    }
-    return {"sandbox": sandbox}
-
-
 class Claude:
     program = "claude"
     efforts: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
     own_settings: tuple[str, ...] = ("CLAUDE_CONFIG_DIR",)
-    can_write = True
     takes_system = True
 
-    def command(self, job: Job, box: Box, program: str) -> list[str]:
-        # Without the owner's settings, plugins, skills, servers and memory. The restricted mode
-        # also keeps the file tools inside the folder. Nobody is there to answer a question.
+    def command(self, job: Job, own: Path, program: str) -> list[str]:
+        # Without the owner's settings, plugins, skills, servers and memory.
         command = [program, "-p", "--output-format", "stream-json", "--verbose"]
         command += ["--safe-mode", "--strict-mcp-config", "--no-session-persistence"]
         command += ["--model", job.model]
-        if not box.free:
-            command += ["--restricted", "--permission-prompts", "none"]
         if job.effort:
             command += ["--effort", job.effort]
         price = price_of(job.model)
@@ -80,32 +50,15 @@ class Claude:
             # It then sums the conversation up some way before that size and goes on with less.
             command += ["--autocompact", str(price.dearer_from)]
         if job.system:
-            page = box.own.resolve() / "system.md"  # the only place of afk's that its box opens
+            page = own.resolve() / "system.md"
             page.write_text(job.system, encoding="utf-8")
             command += ["--append-system-prompt-file", str(page)]
         if job.reads:
             command += ["--add-dir", str(job.reads)]
-        if box.free:
-            # All of its tools are allowed by name. The mode that asks nothing at all is refused as
-            # long as commands must not see the secret, see `access`.
-            tools = WRITE if job.writes else LOOK
-            return [*command, "--tools", tools, "--allowedTools", tools, "--disallowedTools", AFKS]
-        if not job.writes:
-            return box.wrap([*command, "--tools", READ])
-        command += ["--tools", WRITE, "--permission-mode", "acceptEdits"]
-        command += ["--allowedTools", WRITE, "--disallowedTools", DENY]
-        if not box.keychain:
-            return box.wrap(command)
-        # It signs in through the keychain, which a box around it would have to leave open for the
-        # agent's commands too. Its own box is around the commands only. One box excludes the other.
-        return [*command, "--settings", json.dumps(_own_box(box))]
-
-    def gaps(self, box: Box, program: str, env: Mapping[str, str]) -> dict[Gap, list[str]]:
-        inside = probe_command(box, commands=box.writes)
-        if not (box.writes and box.keychain):
-            return probe(box.wrap(inside), box, env)
-        command = self.command(Job("", "none", box.folder, box.own, writes=True), box, program)
-        return got_through(rehearse(command, shlex.join(inside), env, box.folder))
+        # All of its tools are allowed by name. The mode that asks nothing at all is refused as long
+        # as commands must not see the secret, see `access`.
+        tools = WRITE if job.writes else LOOK
+        return [*command, "--tools", tools, "--allowedTools", tools, "--disallowedTools", AFKS]
 
     def access(self, provider: Provider, context: int, own: Path | None) -> dict[str, str]:
         secret = provider.secret()

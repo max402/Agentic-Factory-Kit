@@ -1,7 +1,6 @@
 import json
 import os
 import subprocess
-import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -14,7 +13,6 @@ from afk.cli.main import main
 from afk.config.machine import Machine
 from afk.domain.history import Ci
 from afk.engine.checks import run_checks
-from afk.providers.box import SANDBOX
 from tests.cli.test_agents import CONFIG, shop
 from tests.engine.test_loop import ticket as made
 
@@ -137,18 +135,6 @@ def test_checks_stop_at_the_first_that_fails(tmp_path: Path) -> None:
     slow = run_checks(Machine(), env, ("sleep 5",), 0.01, tmp_path, tmp_path / "l2")
     assert "took too long" in slow.output
     assert run_checks(Machine(), env, ("true",), 1, tmp_path, tmp_path / "l3").ci is Ci.GREEN
-
-
-@pytest.mark.skipif(not SANDBOX.exists(), reason="the box is a part of macOS")
-def test_a_check_may_look_at_its_own_output(tmp_path: Path) -> None:
-    """Node does not start when it may not, and afk's folder is closed in the box."""
-    env = {"HOME": str(tmp_path / "home"), "PATH": "/usr/bin:/bin"}
-    logs = tmp_path / "home/.local/state/afk/runs/one"
-    work = tmp_path / "work"
-    work.mkdir()
-    look = f"{sys.executable} -I -c 'import os; os.fstat(1); print(\"seen\")'"
-    got = run_checks(Machine(sandbox=True), env, (look,), 1, work, logs)
-    assert (got.ci, "seen" in got.output) == (Ci.GREEN, True), got.output
 
 
 def test_the_skills_lead_to_the_commands(afk: Say, tmp_path: Path) -> None:

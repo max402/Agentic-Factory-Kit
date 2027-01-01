@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from afk.config.machine import Machine, Provider, machine_file, state_folder
+from afk.config.machine import Machine, Provider, state_folder
 from afk.config.project import ConfigError, Project
 from afk.config.skills import (
     COMMITTED,
@@ -27,7 +27,6 @@ from afk.engine import prompts
 from afk.engine.meter import Meter, Reading
 from afk.machine.processes import AGENT, end_left_over, goes_on
 from afk.machine.slots import NO_LIMIT, slot_file
-from afk.providers.box import Gap
 from afk.providers.catalog import tool_of
 from afk.providers.prices import priced
 from afk.providers.tool import (
@@ -36,7 +35,6 @@ from afk.providers.tool import (
     Reply,
     ToolError,
     environment,
-    gaps,
     go_on,
     program,
     run,
@@ -49,7 +47,7 @@ MOST_SUMMARIES = 3  # of one conversation, before somebody else goes on with the
 TASK = "task.md"  # the whole prompt, for a writer whose conversation was summed up
 RULES = "AGENTS.md"  # in the project's root
 LONGEST_RULES = 32_000  # characters, because every run reads them
-COMMANDS = WRITES | {Role.QA}  # may run programs in the checkout; all others only read
+EDITS = WRITES | {Role.QA}  # get tools that change files; all others only read
 
 
 # Name of a limit -> percent used, and when it starts again.
@@ -102,12 +100,7 @@ class Crew:
         self, role: Role, level: int = 1, authors: Collection[Candidate] = ()
     ) -> list[Candidate]:
         pool = able(self.project.roles.get(role, ()), level)
-        if role in COMMANDS:
-            pool = [c for c in pool if self._can_write(c)]
         return reviewers(pool, authors) if authors else pool
-
-    def _can_write(self, agent: Candidate) -> bool:
-        return not self.machine.sandbox or tool_of(self.provider(agent)).can_write
 
     def provider(self, agent: Candidate) -> Provider:
         return self.machine.provider(agent.provider)
@@ -143,9 +136,6 @@ class Crew:
                     why[agent.name] = "all slots are taken"
                     continue
                 job = self._job(agent, task, rules, skills)
-                if through := self._gaps_of(provider, job):
-                    why[agent.name] = _open_box(through)
-                    continue
                 picked()  # it has its place, so whoever comes next may look for one
                 slot = None if held == NO_LIMIT else held
                 return self._run(agent, provider, job, slot, skills)
@@ -228,7 +218,7 @@ class Crew:
         return skill(name, files)
 
     def _skill_folder(self, logs: Path) -> Path:
-        # A folder of this run alone, which no box closes and which is outside every checkout.
+        # A folder of this run alone, outside every checkout.
         return Path(self.env["HOME"]).resolve() / ".afk" / "run-skills" / logs.name
 
     def _job(
@@ -241,8 +231,7 @@ class Crew:
         moment = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock()))
         name = f"{moment}-{task.role}-{uuid.uuid4().hex[:6]}"
         logs = task.logs or self.state / "runs" / name
-        folder, writes = task.folder.resolve(), task.role in COMMANDS
-        private = (*self.machine.private(), str(self.state), str(machine_file(self.env).parent))
+        folder, writes = task.folder.resolve(), task.role in EDITS
         prompt = task.prompt + task.more(agent) + rules
         if note := self.project.notes.get(task.role):
             prompt = f"{prompt}\n\nThe owner's rules for you in this project:\n{note}"
@@ -258,10 +247,8 @@ class Crew:
         files = listed or any(len(s.files) > 1 for s in full)
         reads = copies if files or task.role in WRITES else None
         job = Job(
-            prompt, agent.model, folder, logs, agent.effort, writes, private,
-            system=system, reads=reads,
-            internet=writes and self.machine.internet, free=not self.machine.sandbox,
-        )  # fmt: skip
+            prompt, agent.model, folder, logs, agent.effort, writes, system=system, reads=reads
+        )
         return replace(job, summaries=MOST_SUMMARIES) if task.role in WRITES else job
 
     def _going(self, task: Task, agents: Collection[Candidate]) -> tuple[Candidate, float] | None:
@@ -333,26 +320,6 @@ class Crew:
         windows = self.meter.read(provider).windows
         return {w.name: (w.used, w.resets_at) for w in windows if w.model.lower() in model.lower()}
 
-    def _gaps_of(self, provider: Provider, job: Job) -> dict[Gap, list[str]]:
-        """Tried before every start, because an update of a tool can open its box."""
-        try:
-            found = gaps(tool_of(provider), provider, job, self.env)
-        except (ToolError, ConfigError) as error:
-            return {gap: [str(error)] for gap in Gap}
-        return {gap: what for gap, what in found.items() if gap not in self.machine.accepted_gaps}
-
-    def open_boxes(self, folder: Path) -> list[str]:
-        """What the agents of each role could get at beyond the accepted gaps."""
-        found = []
-        for role, pool in self.project.roles.items():
-            for agent in pool:
-                task = Task(role, "", folder)
-                for gap, what in self._gaps_of(
-                    self.provider(agent), self._job(agent, task)
-                ).items():
-                    found.append(f"{agent.name} as {role}: {gap} is open: {', '.join(what[:3])}")
-        return found
-
     # ------------------------------------------------------------------------- checks
 
     def problems(self) -> list[str]:
@@ -370,14 +337,6 @@ class Crew:
                 found += self._wrong_model(agent, models)
         used = {a.name for pool in self.project.roles.values() for a in pool}
         found += [f"{a.name} has no role" for a in agents if a.name not in used]
-        for role in sorted(COMMANDS):
-            found += [
-                f"{a.name}: {a.provider} may not write code, so it cannot be a {role}"
-                for a in self.project.roles.get(role, ())
-                if not isinstance(offered[a.provider], str) and not self._can_write(a)
-            ]
-        if wrong := self.machine.accepted_gaps - set(Gap):
-            found.append(f"accepted_gaps: there is no {', '.join(sorted(wrong))}")
         return found + self._gaps()
 
     def _offered(self, provider: Provider) -> dict[str, tuple[str, ...]] | str:
@@ -434,10 +393,3 @@ def _lay_out(folder: Path, skills: Sequence[Skill]) -> None:
             path = folder / one.name / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"{text}\n", encoding="utf-8")
-
-
-def _open_box(through: Mapping[Gap, Sequence[str]]) -> str:
-    reasons = {what for found in through.values() for what in found}
-    if set(through) == set(Gap) and len(reasons) == 1:  # it could not be tried at all
-        return f"its box could not be tried: {reasons.pop()}"
-    return "its box is not closed, see afk doctor: " + ", ".join(through)

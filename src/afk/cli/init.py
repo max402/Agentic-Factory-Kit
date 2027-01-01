@@ -25,7 +25,7 @@ from afk.config.write import project_text, provider_text
 from afk.domain.lanes import AUTO_MERGE
 from afk.domain.lifecycle import Role
 from afk.domain.staffing import Candidate
-from afk.engine.crew import COMMANDS, Crew
+from afk.engine.crew import Crew
 from afk.forge.github import repo_of
 from afk.providers.catalog import (
     FOR_SERVERS,
@@ -33,7 +33,6 @@ from afk.providers.catalog import (
     SERVED_LEVEL,
     TOOLS,
     WANTED,
-    tool_of,
 )
 from afk.providers.tool import ToolError, environment, program, served
 
@@ -192,10 +191,7 @@ class Guide:
             if not all(n.isdecimal() and 1 <= int(n) <= len(options) for n in numbers):
                 continue
             chosen = list(dict.fromkeys(options[int(n) - 1] for n in numbers))
-            readers = [o.model for o in chosen if role in COMMANDS and not self._can_write(o)]
-            if not readers:
-                break
-            self.say(f"  {', '.join(readers)} may only read, so it cannot be a {role.value}")
+            break
         pool, known = [], dict(agents)
         for option in chosen:
             effort, level = next(
@@ -215,10 +211,6 @@ class Guide:
             agents.update(known)
             return self._pool(role, options, agents)
         return tuple(pool)
-
-    def _can_write(self, option: Option) -> bool:
-        free = not self.machine.sandbox
-        return free or tool_of(self.machine.provider(option.provider)).can_write
 
     def _before(self, role: Role, options: list[Option]) -> list[tuple[Option, str, int]]:
         """What to suggest: the pool as configured, else the usual one."""

@@ -125,8 +125,7 @@ def run_logged(
 ) -> int | None:
     """Its exit code, None if it took too long. What it printed is added to `output.log`.
 
-    The program writes to a pipe, not to the file: in a box the file is closed for it, and Node does
-    not even start when it may not look at its own output.
+    It writes to a pipe, so what outlives it cannot write into the file later.
     """
     with (
         (logs / "output.log").open("ab") as out,

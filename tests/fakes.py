@@ -21,9 +21,6 @@ if args[:1] == ["app-server"]:
             got = play["server"].get(ask["method"], {{}})
             print(json.dumps({{"id": ask["id"], "result": got}}), flush=True)
     sys.exit()
-if args[:1] == ["sandbox"]:
-    command = args[args.index("--") + 1:]
-    os.execvp(command[0], command)
 for key, answer in play.get("asks", {{}}).items():
     if key in args:
         print(answer)

@@ -52,6 +52,39 @@ def transcript(folder: Path, name: str) -> Transcript | None:
     return Transcript(run, said[-MOST:], max(0, len(said) - MOST))
 
 
+def commands(logs: Path) -> list[str]:
+    """What the agent of this run started in a shell, in order, whether it worked or not."""
+    try:
+        lines = (logs / EVENTS).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    return [c for line in lines for c in _commands(line)]
+
+
+def _commands(line: str) -> Iterator[str]:
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return
+    if not isinstance(event, dict):
+        return
+    item, message, call = (event.get(n) for n in ("item", "message", "tool_call"))
+    given: list[object] = []
+    if event.get("type") == "item.completed" and isinstance(item, dict):
+        given = [item.get("command")]
+    elif event.get("subtype") == "started" and isinstance(call, dict):
+        given = [v["args"].get("command") for v in call.values()
+                 if isinstance(v, dict) and isinstance(v.get("args"), dict)]  # fmt: skip
+    elif event.get("type") == "assistant" and isinstance(message, dict):
+        parts = message.get("content")
+        given = [
+            p["input"].get("command")
+            for p in (parts if isinstance(parts, list) else [])
+            if isinstance(p, dict) and isinstance(p.get("input"), dict)
+        ]
+    yield from (c for c in given if isinstance(c, str))
+
+
 def _run(path: Path) -> Run | None:
     found = NAME.fullmatch(path.name)
     if not found or not (path / EVENTS).is_file():
