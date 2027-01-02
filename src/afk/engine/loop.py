@@ -72,7 +72,7 @@ from afk.domain.review import (
 from afk.domain.review import answer_problems as problems_of
 from afk.domain.staffing import Candidate, for_level, independent
 from afk.domain.stories import JOINED, features, grouped, story_of, whole
-from afk.domain.tasks import left, share
+from afk.domain.tasks import left
 from afk.domain.tickets import Criterion, Kind, Lane, Method, Ticket
 from afk.domain.undo import Act, Place, Undo, why_not, why_not_merge
 from afk.engine import answers, prompts
@@ -474,15 +474,21 @@ class Loop:
         return future
 
     def _in_the_way(self, ticket: Ticket, tickets: Mapping[int, Ticket]) -> list[int]:
-        """Open tickets that change the same files, except those that wait for this one."""
+        """Open tickets that change the same files, except those that wait for this one.
+
+        The features of one story do not count: they are built side by side, and what does not
+        fit together is repaired when the second one joins.
+        """
         bug = self.base.held_for(tickets)
         repairs = bug is not None and self.base.helps(ticket.number, bug, tickets)
+        story = self.stories.get(ticket.number)
         return [
             n
             for n, t in tickets.items()
             if t.state in OPEN
             and t.kind is not Kind.EPIC
             and n != ticket.number
+            and not (story and self.stories.get(n) == story)
             and set(t.files) & set(ticket.files)
             and ticket.number not in waits_for(tickets, n)
             and not (repairs and bug is not None and not self.base.helps(n, bug, tickets))
@@ -493,9 +499,7 @@ class Loop:
         record = add_up(self.board.history(ticket.number))
         last = _last(events, CHECKED)
         tasks_left = len(left(ticket, record.tasks))
-        # Between two tasks CI is left out, but not before the review.
-        enough = last and (tasks_left or not last.get("between"))
-        fresh = last if last and enough and last["commit"] == record.commit else None
+        fresh = last if last and last["commit"] == record.commit else None
         checked = bool(self.project.checks) if ticket.number in self.stories else self.has_checks
         ci = Ci(str(fresh["ci"])) if fresh else Ci.PENDING if checked else Ci.NONE
         # Every answer counts: a later review may see only the repair.
@@ -893,26 +897,21 @@ class Loop:
     @staticmethod
     def _tasks_of(
         ticket: Ticket, step: Step, s: Situation
-    ) -> tuple[Callable[[Candidate], str], Callable[[str, Done | None], tuple[str, ...]]]:
+    ) -> tuple[Callable[[Candidate], str], Callable[[str], tuple[str, ...]]]:
         """What an agent hears about the ticket's tasks, and which are done when it has ended."""
         built, waiting = s.record.tasks, left(ticket, s.record.tasks)
         building = step.action is Action.BUILD
 
-        def more(agent: Candidate) -> str:
-            if not waiting:
-                return ""
-            if not building:
-                return prompts.half_built(built, waiting)
-            now = share(waiting, agent.level)
-            return prompts.tasks(now, built, waiting[len(now) :])
+        def more(_agent: Candidate) -> str:
+            # Only of a ticket whose first tasks were built earlier.
+            return prompts.rest(built, waiting) if building and built and waiting else ""
 
-        def mine(commit: str, done: Done | None) -> tuple[str, ...]:
+        def mine(commit: str) -> tuple[str, ...]:
             # The second one who finds nothing to do is believed; the review sees the whole.
             believed = s.record.commit and s.record.empty_builds
             if not building or not (commit or believed):
                 return ()
-            # Without `done` afk died in between, and nobody knows how much it was: one at least.
-            return share(waiting, done.agent.level if done else 1)
+            return waiting
 
         return more, mine
 
@@ -937,7 +936,7 @@ class Loop:
                 if head != s.record.commit and self.work.started(n) and not going:
                     # afk died after the commit and before it was written down.
                     turn[1].set()
-                    return lambda: self._worked(n, step, head, None, mine(head, None))
+                    return lambda: self._worked(n, step, head, None, mine(head))
                 left_over = self.work.dirty(n)
                 if not left_over and not self.work.started(n) and not going:
                     self.work.bring_up_to_date(n)  # the checkout may be from the shaping
@@ -959,14 +958,14 @@ class Loop:
             if answers.stopped_early(done.reply.text):  # once, then it counts as it is
                 again = prompts.went_on(prompt, done.reply.text)
                 early, done = done, self._run(Task(role, again, path, level, (), logs, more), turn)
-            commit = self.work.commit(n, self._message(ticket, mine("any", done), s.record.tasks))
+            commit = self.work.commit(n, self._title(ticket))
             if going and not commit and self.work.started(n):
                 head = self.work.head(n)  # committed before afk ended, but not written down
                 commit = head if head != s.record.commit else ""
             if commit:
                 with suppress(OSError, RuntimeError):  # the check pushes it again
                     self.work.push(n)
-            return lambda: self._worked(n, step, commit, done, mine(commit, done), early)
+            return lambda: self._worked(n, step, commit, done, mine(commit), early)
 
         return work
 
@@ -1040,7 +1039,7 @@ class Loop:
             path = self.work.settle(n, commit, logs / LEFT_OVER)
             change = self.work.change(n)
             try:
-                got = self._judge(ticket, commit, path, logs, between=bool(s.tasks_left))
+                got = self._judge(ticket, commit, path, logs)
             except Conflict:
                 return lambda: self._moved(n, "")
             # Before anybody repairs a change that may be fine.
@@ -1057,7 +1056,6 @@ class Loop:
                     self._base_said(*base)
                 detail = {
                     "commit": commit, "ci": got.ci.value, "risk": risk, "output": got.output,
-                    "between": got.between,
                 }  # fmt: skip
                 self.board.note(n, WHO, CHECKED, "", detail)
                 if lane is not ticket.lane:
@@ -1067,13 +1065,8 @@ class Loop:
 
         return work
 
-    def _judge(
-        self, ticket: Ticket, commit: str, path: Path, logs: Path, *, between: bool
-    ) -> Checked:
-        """The project's checks on this machine first, then CI, if there is one.
-
-        `between`: more tasks follow. The own checks are enough then, if the project has some.
-        """
+    def _judge(self, ticket: Ticket, commit: str, path: Path, logs: Path) -> Checked:
+        """The project's checks on this machine first, then CI, if there is one."""
         own = self._checked.get(commit)
         if own is None:
             self.work.push(ticket.number)
@@ -1083,8 +1076,6 @@ class Loop:
                     own = self.check(self.project.checks, self.project.check_minutes, path, logs)
         if not self.forge or ticket.number in self.stories:  # CI runs on the story
             return own
-        if between and self.project.checks and own.ci is Ci.GREEN:
-            return replace(own, between=True)
         where = f"branch {self.work.branch(ticket.number)}"
         if self.project.pull_requests:
             where = f"pull request {self._publish(self.forge, ticket, commit)}"
@@ -1106,15 +1097,6 @@ class Loop:
         """The number of its pull request, which closes the ticket's issue when it is merged."""
         branch, issue = self.work.branch(ticket.number), self._issues.get(ticket.number)
         return forge.publish(branch, self._title(ticket), ticket, commit, issue)
-
-    def _message(self, ticket: Ticket, now: Sequence[str], built: Sequence[str]) -> str:
-        """Which of its tasks a commit brings, if it is not the whole ticket."""
-        if not now or len(now) == len(ticket.tasks):
-            return self._title(ticket)
-        first, last = len(built) + 1, len(built) + len(now)
-        which = f"{first}" if first == last else f"{first} to {last}"
-        listed = "\n".join(f"- {t}" for t in now)
-        return f"{self._title(ticket)} ({which} of {len(ticket.tasks)})\n\n{listed}"
 
     def _title(self, ticket: Ticket) -> str:
         return f"{self.name(ticket.number)}: {ticket.title}"

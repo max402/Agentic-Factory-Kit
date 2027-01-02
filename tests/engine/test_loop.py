@@ -604,7 +604,7 @@ def test_a_whole_feature_is_one_ticket() -> None:
     whole = prompts.shape("T", "", {}, 3, may_split=True)
     assert "A whole feature is one ticket" in whole
     assert '"L" for one whole feature' in whole
-    assert "about four hours of work" in whole
+    assert "One developer builds the whole ticket in one session" in " ".join(whole.split())
     assert "A whole feature is" not in prompts.shape("T", "", {}, 3, may_split=False)
 
 

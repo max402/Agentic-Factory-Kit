@@ -141,6 +141,32 @@ def test_a_feature_builds_on_what_its_story_has_already(board: Board, tmp_path: 
     assert team.saw == [{"a.txt"}, {"a.txt", "work1.txt"}]
 
 
+@dataclass
+class SameFile(Team):
+    """Every build writes the same file, so the second feature does not fit the first."""
+
+    def start(self, task: Task, picked: Callable[[], None] = lambda: None) -> Done:
+        if task.role is not Role.DEV:
+            return super().start(task, picked)
+        picked()
+        self.prompts.append((task.role, task.prompt))
+        self.saw.append({p.name for p in task.folder.glob("*.txt")})
+        (task.folder / "same.txt").write_text(f"{len(self.prompts)}\n", encoding="utf-8")
+        return Done(DEV, Reply(Outcome.OK, '{"can_be_undone": "yes"}'), Path())
+
+
+def test_the_features_of_a_story_are_built_side_by_side(board: Board, tmp_path: Path) -> None:
+    ws, team = practice(tmp_path), SameFile()
+    top = board.add(Ticket(0, "Prices", Kind.STORY, story="As a buyer I see prices."), "me")
+    parts = [board.add(ticket(i, lane=Lane.STANDARD, files=("same.txt",)), "me") for i in (1, 2)]
+    for n in parts:
+        board.link(n, Link.PART_OF, top, "me")
+    run(loop_of(board, ws, team, tmp_path))
+    assert team.saw[:2] == [{"a.txt"}, {"a.txt"}]  # neither waited for the other
+    assert [board.ticket(n).state for n in (top, *parts)] == [State.DONE] * 3
+    assert any(p.startswith("Repair the change") for _, p in team.prompts)
+
+
 def test_red_checks_of_a_feature_are_repaired_without_a_review(
     board: Board, tmp_path: Path
 ) -> None:

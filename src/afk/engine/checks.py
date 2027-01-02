@@ -18,7 +18,6 @@ TAIL = 6000  # characters of the output that agents get to read
 class Checked:
     ci: Ci
     output: str = ""
-    between: bool = False  # only the own checks ran, because more tasks follow
 
 
 def run_checks(

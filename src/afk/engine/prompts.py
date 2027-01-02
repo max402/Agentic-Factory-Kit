@@ -356,31 +356,16 @@ keep the change as small as the ticket allows, and follow the style that is ther
 {WRITE_ANSWER}"""
 
 
-def tasks(now: Sequence[str], built: Sequence[str], later: Sequence[str]) -> str:
-    """For a ticket that is built task by task. It ends the prompt, because it counts most."""
-    parts = ["\n\n## Your part of the ticket\n\nThe ticket is built task by task."]
-    if built:
-        parts.append(f"These are in the code already:\n{_points(built)}")
-    parts.append(f"Build this now, and only this:\n{_points(now)}")
-    if later:
-        parts.append(
-            f"Somebody else builds these later, so leave them out:\n{_points(later)}\n"
-            "Nothing that worked before may be broken when you end, and all tests have to pass. The"
-            " next one sees only the ticket and the code: what they have to know belongs there."
-        )
-    return "\n\n".join(parts)
-
-
-def half_built(built: Sequence[str], later: Sequence[str]) -> str:
+def rest(built: Sequence[str], waiting: Sequence[str]) -> str:
     return f"""
 
 ## How far the ticket is
 
-It is built task by task. Repair only what these have brought:
+These tasks are in the code already:
 {_points(built)}
 
-These are not built yet, and somebody else will do it:
-{_points(later)}"""
+Build all the others now:
+{_points(waiting)}"""
 
 
 def _points(texts: Iterable[str]) -> str:
@@ -540,18 +525,29 @@ End your answer with this JSON object:
  "can_be_undone": "yes" | "no" | "unsure"}}"""
 
 
+SIDE_BY_SIDE = """The features of a story are built at the same time, each by its own developer on
+its own copy of the code. Then they are merged, reviewed as a whole and repaired. So cut them to
+be built side by side: say in each what it shares with the others, such as the interface, the
+stored data and the names, so that nobody has to wait for the others' code. `after` is
+only for a part that cannot even be started without another one, such as
+the first skeleton of an empty project."""
+
 _WHOLE = """
 A whole feature is one ticket, also if it goes across all parts of the product. The owner wants to
 see few tickets, and every further one costs another review and another merge. Split only if it is
 more than "L" or needs more than 12 criteria, or if parts have nothing to do with each other. A"""
-SPLIT = """
+SPLIT = (
+    """
 criterion is one behaviour with its examples; several packed into one is the same as too many.
 Each part is a whole feature with two or three such things in it, never smaller: 8 at most. 3 or 4
-features make a story, which is reviewed and merged as one, so list the parts that belong together
-next to each other. Each part works afterwards, and somebody can use or see it; never "the backend
-of". What changes the same lines belongs together. The parts are worked out later, one by one, so do
-not work out the first, but describe each in detail, for somebody who has not seen this: what a user
-does and sees, with examples, and what happens when something goes wrong.
+features make a story, so list the parts that belong together next to each other.
+"""
+    + SIDE_BY_SIDE
+    + """
+Somebody can use or see each part once its story is whole; never "the backend of". The parts are
+worked out later, one by one, so do not work out the first, but describe each in detail, for
+somebody who has not seen this: what a user does and sees, with examples, and what happens when
+something goes wrong.
 
 If you split it, end your answer with this object and nothing else. The parts together hold the
 whole wish. `after` names the parts, counted from 1, that have to be merged before. `takes_over` is
@@ -562,6 +558,7 @@ Write no new criteria:
 
 If you do not split it, work it out:
 """
+)
 
 
 def shape(
@@ -597,17 +594,11 @@ the owner has spoken.
   there.{qa}
 - `size`: "XS" for minutes, "S" for up to four hours of a person, "M" for a day or two,
   "L" for one whole feature of several days. Never more: then take the first useful part.
-- `tasks`: for "XS" and "S" the points to do. For "M" and "L" the 2 to {MOST_TASKS} tasks that are
-  built one after the other, each by a developer in a new session who knows only this ticket and the
-  code. So each one says in one or two sentences what to build, where, and on what of the earlier
-  ones it rests. Make each about four hours of work for a person, or more if it belongs together.
-  Never cut it smaller to make it easier: two that together take four hours are one, and only what
-  is left over may be smaller. It brings its own tests and leaves everything working, so what others
-  need comes first. No task only for tests or for looking things up. Each criterion is met after
-  the last one.
-- `level`: how hard the hardest task is, not how big or important the ticket is. 1 for most: the
-  task says what to do, and it is plain work in a few files, also with rules and rare cases that the
-  criteria spell out. 2 if one task has to change several parts of the product together. 3 for hard
+- `tasks`: the points to do, {MOST_TASKS} at most. One developer builds the whole ticket in one
+  session, so they are a checklist, not pieces of work of their own.
+- `level`: how hard the ticket is, not how big or important it is. 1 for most: the ticket says
+  what to do, and it is plain work in a few files, also with rules and rare cases that the
+  criteria spell out. 2 if it has to change several parts of the product together. 3 for hard
   problems, such as many things at the same time or a cause nobody knows. The team can build up to
   level {levels}.
 - `lane`: "fast" for a small and clear change, "standard" for most, "careful" for logins, money,
@@ -644,11 +635,10 @@ So decide the cut, the order and what the pieces share, and leave the details to
 code in the current folder first, and keep the owner's words above all.
 {again}
 A piece is a whole feature that a user can use or see, of at most several days for one person and at
-most 12 criteria. Most wishes are one piece. The owner wants to see few tickets, and every further
-one costs another review. Cut only if the wish is bigger than that, or if its parts have nothing to
-do with each other. 3 or 4 features make a story, which is reviewed and merged as one, so list those
-that belong together next to each other. Never cut by layers, such as "the backend of". What changes
-the same lines belongs together.
+most 12 criteria. A wish for one feature stays one piece. One that holds several, such as a
+milestone, is cut into them: big features, never small steps. 3 or 4 features make a story, so list
+those that belong together next to each other. Never cut by layers, such as "the backend of".
+{SIDE_BY_SIDE}
 
 {ticket}
 
@@ -691,9 +681,9 @@ Look at the code in the current folder first.
 - Look at the tickets below. What one of them covers, or what is built already, gets no second one.
   If a page changes what a ticket is about, say so under `changes`.
 - A feature is a whole thing that a user can use or see, of at most several days for one person,
-  never a layer or a small step. 3 or 4 features that belong together make a story, which is
-  reviewed and merged as one. `after` names the features that have to be there before, counted
-  from 1 over all stories together, and only features that stand before it in the list.
+  never a layer or a small step. 3 or 4 features that belong together make a story. `after` is
+  counted from 1 over all stories together, and names only features that stand before it.
+- {SIDE_BY_SIDE}
 - An analyst describes each feature in detail later and sees only your text, not the pages. So its
   `story` says what a user does and sees, with the examples and numbers that the page gives, what
   happens when something goes wrong, and the design to follow.
