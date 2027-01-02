@@ -22,13 +22,14 @@ from afk.engine.crew import Done, Task
 from afk.engine.health import Beside, Starter
 from afk.machine.processes import end_left_over
 from afk.providers.tool import Outcome
-from afk.workspace.pages import versions, what_is_new
+from afk.workspace.pages import committed_at, editing, versions, what_is_new
 
 WHO = "afk"
 SLICED = "sliced"  # the architect has looked at it, so it is not asked again
 OF_A_SPLIT = "of_a_split"  # notes a story that afk made
 FIRST = 60.0  # seconds after the start
 AGAIN = 1800.0  # seconds, after a look that came to nothing
+SOON = 60.0  # seconds, while a page waits for its commit
 MOST_TEXT = 60_000  # characters for one look; the rest comes in the next one
 MOST_FEATURES = 24  # of one look
 NOT_BEGUN = {State.IDEA, State.SHAPING, State.READY}
@@ -62,6 +63,7 @@ class Plans:
     _next: float | None = None
     _asked: tuple[dict[str, str], Future[Done]] | None = None
     _said: str = field(default="")
+    _held: str = field(default="")
 
     @property
     def file(self) -> Path:
@@ -77,20 +79,26 @@ class Plans:
             return []
         self._next = self.clock() + hours * 3600
         try:
-            new, text = self._news()
+            new, text, held = self._news()
         except (OSError, ValueError) as error:
             said, self._said = self._said, str(error)
             return [] if said == str(error) else [f"the plans cannot be read: {error}"]
         self._said = ""
+        found, names = list[str](), ", ".join(Path(page).name for page in held)
+        if held:
+            self._next = min(self._next, self.clock() + SOON)
+            if names != self._held:
+                found = [f"not read before their changes are committed: {names}"]
+        self._held = names
         if not new:
-            return []
+            return found
         open_ones = [t for t in self.board.tickets().values() if t.state is not State.CANCELLED]
         prompt = prompts.plans(text, self._listed(open_ones), self.board.brief())
         logs = self.logs / f"plans-{self.clock():.0f}"
         task = Task(Role.ARCHITECT, prompt, self.folder, 1, (), logs)
         self._asked = new, beside(lambda: self.crew.start(task))
         self.running = logs
-        return [f"the architect reads {len(new)} new or changed plans"]
+        return [*found, f"the architect reads {len(new)} new or changed plans"]
 
     def _listed(self, tickets: Sequence[Ticket]) -> str:
         return "\n".join(
@@ -100,9 +108,9 @@ class Plans:
             for t in tickets
         )
 
-    def _news(self) -> tuple[dict[str, str], str]:
-        """The pages to ask about with their versions, and what is new in them."""
-        now = versions(self.places)
+    def _news(self) -> tuple[dict[str, str], str, list[str]]:
+        """The pages to ask about with their versions, what is new in them, and those that wait."""
+        now, unfinished = versions(self.places), editing(self.places)
         known: dict[str, str] = {}
         begun = self.file.exists()
         if begun:
@@ -119,8 +127,12 @@ class Plans:
             known |= old | {f"{f}/": "seen" for f in folders}
             self._keep(known)
         new, texts, room = dict[str, str](), list[str](), MOST_TEXT
+        held, brief_at = list[str](), self.board.brief_at()
         for page, version in now.items():
             if known.get(page) == version:
+                continue
+            if page in unfinished:
+                held.append(page)
                 continue
             text = what_is_new(page, known.get(page, ""), version)
             if new and len(text) > room:
@@ -129,9 +141,11 @@ class Plans:
             if len(text) > MOST_TEXT:
                 text = f"{text[:MOST_TEXT]}\n[The rest is left out.]"
             how = "what has changed" if known.get(page) else "new"
+            if committed_at(page) < brief_at:
+                how += f", {prompts.OLDER}"
             texts.append(f"### {Path(page).name} ({how})\n\n{text}")
             new[page], room = version, room - len(text)
-        return new, "\n\n".join(texts)
+        return new, "\n\n".join(texts), held
 
     def _keep(self, known: Mapping[str, str]) -> None:
         self.file.parent.mkdir(parents=True, exist_ok=True)

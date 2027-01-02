@@ -145,6 +145,44 @@ def test_what_a_folder_has_at_first_is_no_news_and_drafts_are_left_alone(
     assert "log.md" not in outside.asked[0][1]
 
 
+def test_a_page_that_is_being_changed_waits_and_the_others_are_read(
+    board: Board, tmp_path: Path, notes: Path
+) -> None:
+    save(notes, "ready.md", "Users can search.")
+    (notes / "scope.md").write_text("Users can pay by bill.")
+    outside = Planner(plans=(notes / "scope.md", notes / "ready.md"))
+    loop = loop_for(board, outside, tmp_path)
+    loop.plans.look(1, now)
+    outside.now += 3600
+    said = loop.plans.look(1, now)
+    assert "not read before their changes are committed: scope.md" in said
+    assert "Users can search." in outside.asked[0][1]
+    assert "pay by" not in outside.asked[0][1]
+    look(loop, outside)  # it still waits, and that was said already
+    assert len(outside.asked) == 1
+
+    save(notes, "scope.md", "Users can pay by bill.")
+    outside.now += 60  # a page that waits is looked at again soon
+    loop.plans.look(1, now)
+    loop.plans.look(1, now)
+    assert "Users can pay by bill." in outside.asked[-1][1]
+
+
+def test_the_architect_is_told_which_pages_are_older_than_the_brief(
+    board: Board, tmp_path: Path, notes: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+    save(notes, "old.md", "Users pay by cheque.")
+    board.put_brief("Users pay by card.", "owner")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2099-01-01T00:00:00Z")
+    save(notes, "new.md", "Users can search.")
+    outside = Planner(plans=(notes / "old.md", notes / "new.md"))
+    look(loop_for(board, outside, tmp_path), outside)
+    prompt = outside.asked[0][1]
+    assert "### old.md (new, older than the brief)" in prompt
+    assert "### new.md (new)" in prompt
+
+
 def test_an_answer_without_sense_is_asked_for_again(
     board: Board, tmp_path: Path, notes: Path
 ) -> None:

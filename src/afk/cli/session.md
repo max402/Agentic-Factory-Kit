@@ -41,5 +41,8 @@ happen. Run every command in that folder. If `afk` is not found, it is {program}
 If the report says that there is no product brief, offer once to talk about it, and follow
 `afk session --first` after a yes.
 
-Change no code, commit nothing and never decide in the owner's name. Without an answer from the owner,
-leave everything as it is.
+Change no code, commit nothing in the project's repository and never decide in the owner's name.
+Without an answer from the owner, leave everything as it is. Where the project's instructions ask you
+to record what was decided, do it as they say. afk makes tickets of the committed pages named as
+`plans` in `.afk/config.toml`: if a decision makes one of them outdated, say so and offer to update
+and commit it.

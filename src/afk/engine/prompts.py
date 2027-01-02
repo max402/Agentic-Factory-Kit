@@ -672,6 +672,9 @@ def guide(text: str) -> str:
     return f"\n\n## What the architect says about the design\n\n{text}" if text else ""
 
 
+OLDER = "older than the brief"
+
+
 def plans(news: str, tickets: str, brief: str) -> str:
     """For the architect, when the owner has written down new plans."""
     return f"""You are the architect of this project. The owner keeps plans and decisions in pages
@@ -681,6 +684,10 @@ Look at the code in the current folder first.
 - Take only what is decided and has to be built here. Leave out open questions, proposals that the
   owner has not confirmed, notes on how to work, and what belongs in another repository or is a step
   for the owner. Often there is nothing to do, and that is a good answer.
+- A page marked "{OLDER}" was committed before the owner last said what the product is
+  (see "The product"), so it may be outdated. Where it says something else than the product text,
+  or brings into a milestone what that text does not have there, the product text wins: make no
+  ticket and no change of that, and say in `why` what you left out.
 - Look at the tickets below. What one of them covers, or what is built already, gets no second one.
   If a page changes what a ticket is about, say so under `changes`.
 - A feature is a whole thing that a user can use or see, of at most several days for one person,

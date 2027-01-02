@@ -160,7 +160,7 @@ The architect can also read your plans. Name the pages in `.afk/config.toml`; th
 plans = ["~/notes/shop/scope.md", "~/notes/shop/decisions"]
 ```
 
-afk looks every hour (`plans_hours` in `[policy]`) for what was committed there. The architect turns what is decided into stories and tickets, or changes tickets that nobody has begun. A file is read from the start. Of a folder only what is new or changes from now on counts. Drafts that are not committed are left alone.
+afk looks every hour (`plans_hours` in `[policy]`) for what was committed there. The architect turns what is decided into stories and tickets, or changes tickets that nobody has begun. A file is read from the start. Of a folder only what is new or changes from now on counts. A page with changes that are not committed waits until they are, and the other pages are read. The architect is told which pages are older than the product brief, and where such a page and the brief differ, the brief wins.
 
 ### Without pull requests
 

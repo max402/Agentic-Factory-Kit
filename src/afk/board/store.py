@@ -391,6 +391,11 @@ class Board:
         row = self._db.execute("SELECT text FROM brief ORDER BY number DESC LIMIT 1").fetchone()
         return str(row[0]) if row else ""
 
+    def brief_at(self) -> float:
+        """When the brief was last saved, in seconds. Without one, 0."""
+        row = self._db.execute("SELECT at FROM brief ORDER BY number DESC LIMIT 1").fetchone()
+        return datetime.fromisoformat(row[0]).timestamp() if row else 0
+
     def changed_by_others(self, who: str) -> set[int]:
         """Tickets that somebody other than `who` has touched."""
         rows = self._db.execute("SELECT DISTINCT ticket FROM event WHERE who <> ?", (who,))
